@@ -132,6 +132,38 @@ describe("modules/declcav/controllers :: écritures dossiers", () => {
     expect(broadcastToCaves).toHaveBeenCalledWith([42], sentToAll());
   });
 
+  it("setMrvIngredients avec DONE → mail « Déclaration validée » aux admins", async () => {
+    const { sendTemplatedMail } = await import(
+      "../../../../core/services/mail.service.js"
+    );
+    utils.formatFolders.mockReturnValue([folder("D/1/0", 42)]);
+
+    await controllers.setMrvIngredients(
+      buildReq({ payload: CAVE, body: { NUMDOS: "D/1/0", VALDDATE: "", DONE: true } }),
+    );
+
+    expect(services.validDeclaration).toHaveBeenCalledWith("D/1/0");
+    expect(sendTemplatedMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: "declcav/notification",
+        subject: "Déclaration validée",
+      }),
+    );
+  });
+
+  it("setMrvIngredients sans DONE → aucun mail de validation", async () => {
+    const { sendTemplatedMail } = await import(
+      "../../../../core/services/mail.service.js"
+    );
+    utils.formatFolders.mockReturnValue([folder("D/1/0", 42)]);
+
+    await controllers.setMrvIngredients(
+      buildReq({ payload: CAVE, body: { NUMDOS: "D/1/0", VALDDATE: "", DONE: false } }),
+    );
+
+    expect(sendTemplatedMail).not.toHaveBeenCalled();
+  });
+
   it("setMrvIngredients sur une rectification non terminée : rien n'est écrit, rien n'est diffusé", async () => {
     await controllers.setMrvIngredients(
       buildReq({ body: { NUMDOS: "D/1/0", VALDDATE: "", ISRECT: true, DONE: false } }),

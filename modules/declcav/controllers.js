@@ -32,6 +32,7 @@ import {
      - relaunchDecl                → "declcav/reminder"             (relance déclaration(s), groupée par cave)
      - relaunchQuest                → "declcav/reminder"             (relance questionnaire(s), groupée par cave)
      - setRectification            → "declcav/modification"         (rectification ingrédients/cépages)
+     - setMrvIngredients (DONE)    → "declcav/notification"         (déclaration validée, aux admins DECLCAV_ADMIN_EMAIL)
      - setMrvIngredients (alerte)  → "declcav/alert"                (ingrédient(s) à surveiller, AVISUV1 = 3)
      - upsertResponses (soumission) → "declcav/notification"         (questionnaire soumis)
      - upsertResponses (VALID)     → "declcav/validation-approved"  (questionnaire validé)
@@ -81,6 +82,13 @@ const IS_PROD = process.env.NODE_ENV === "production";
 const DOMAIN = process.env.DOMAIN;
 const ADMIN_DOMAIN = process.env.ADMIN_DOMAIN;
 const DEV_FALLBACK_RECIPIENT = process.env.BASE_RECIPIENT_EMAIL;
+/**
+ * Administrateurs declcav (adresse ou liste séparée par des virgules)
+ * notifiés des évènements internes (déclaration validée par une cave...).
+ * Repli : BASE_RECIPIENT_EMAIL si DECLCAV_ADMIN_EMAIL n'est pas configuré.
+ */
+const ADMIN_RECIPIENT =
+  process.env.DECLCAV_ADMIN_EMAIL || DEV_FALLBACK_RECIPIENT;
 
 function getUserIdentity(req) {
   return {
@@ -421,7 +429,7 @@ function getMailTemplateVariants(declcav) {
   const dossiersHtml = renderFolderList(
     SAMPLE_TEST_DOSSIERS.map((numdos) => ({
       code: numdos,
-      url: `${DOMAIN}/folders/${numdos}`,
+      url: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${numdos}`,
     })),
   );
 
@@ -496,6 +504,27 @@ function getMailTemplateVariants(declcav) {
         DOSSIER_CODE: NUMDOS,
         DESDOS: DESA2,
         DETAILS_ROWS_HTML: detailsAlert,
+      },
+    },
+    {
+      key: "VALIDATION_DECL",
+      template: "declcav/notification",
+      subject: `Déclaration validée — ${NUMDOS}`,
+      message: "Une déclaration de cave vient d'être validée.",
+      data: {
+        DOSSIER_CODE: NUMDOS,
+        DESDOS: DESA2,
+        DETAILS_ROWS_HTML: renderDetailGroups([
+          {
+            title: "Dossier",
+            items: [
+              { label: "Désignation", value: DESA2 },
+              { label: "Cave", value: CAVENOM },
+              { label: "Numéro de marché", value: REFMAR },
+              { label: "Volume MRV (HL)", value: QTEMRV },
+            ],
+          },
+        ]),
       },
     },
     {
@@ -593,7 +622,7 @@ export async function testDeclcavMailTemplates(req) {
         APP_NAME,
         TITLE: subject,
         MESSAGE: variant.message,
-        ACTION_URL: `${DOMAIN}/folders/${declcav.ent.NUMDOS}`,
+        ACTION_URL: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${declcav.ent.NUMDOS}`,
         ACTION_LABEL: variant.key.startsWith("REMINDER")
           ? "Voir mes dossiers"
           : "Voir le dossier",
@@ -755,7 +784,7 @@ export async function setDeclaration(req) {
           "Aucune retiraison ne sera possible tant que ce dossier n'aura pas été validé dans son intégralité : la sélection des ingrédients, ainsi que le questionnaire de traçabilité (le cas échéant), doivent d'abord être complétés et validés.",
       },
     ],
-    actionUrl: `${DOMAIN}/folders/${folder.ent.NUMDOS}`,
+    actionUrl: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${folder.ent.NUMDOS}`,
   });
 
   return folder;
@@ -782,7 +811,7 @@ export async function relaunchDecl(req) {
       recipient: (d.MAILS ?? []).join(","),
       dossiers: numdosList.map((numdos) => ({
         code: numdos,
-        url: `${DOMAIN}/folders/${numdos}`,
+        url: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${numdos}`,
       })),
       notices: [
         {
@@ -792,7 +821,7 @@ export async function relaunchDecl(req) {
             : "Aucune retiraison ne sera possible tant que ce dossier n'aura pas été validé dans son intégralité : la sélection des ingrédients, ainsi que le questionnaire de traçabilité (le cas échéant), doivent d'abord être complétés et validés.",
         },
       ],
-      actionUrl: `${DOMAIN}/`,
+      actionUrl: `${ADMIN_DOMAIN}/declaration-ingredients/`,
       actionLabel: "Voir mes déclarations",
     });
 
@@ -844,9 +873,9 @@ export async function relaunchQuest(req) {
       recipient: (d.MAILS ?? []).join(","),
       dossiers: numdosList.map((numdos) => ({
         code: numdos,
-        url: `${DOMAIN}/folders/${numdos}`,
+        url: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${numdos}`,
       })),
-      actionUrl: `${DOMAIN}/`,
+      actionUrl: `${ADMIN_DOMAIN}/declaration-ingredients/`,
       actionLabel: "Voir mes questionnaires",
     });
 
@@ -910,7 +939,7 @@ export async function setRectification(req) {
           ],
         },
       ],
-      actionUrl: `${DOMAIN}/folders/${folder.ent.NUMDOS}`,
+      actionUrl: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${folder.ent.NUMDOS}`,
     });
 
     return folder;
@@ -950,6 +979,33 @@ export async function setMrvIngredients(req) {
     );
   }
 
+  if (DONE) {
+    await notifyDeclcavEvent({
+      template: "declcav/notification",
+      subject: `Déclaration validée`,
+      message: "Une déclaration de cave vient d'être validée.",
+      recipient: ADMIN_RECIPIENT,
+      dossierCode: NUMDOS,
+      desdos: folder?.ent?.DESA2,
+      // Même regroupement que la variante VALIDATION_DECL de
+      // getMailTemplateVariants() (cf. testDeclcavMailTemplates) — à tenir
+      // à jour ensemble si l'un des deux change.
+      detailGroups: [
+        {
+          title: "Dossier",
+          items: [
+            { label: "Désignation", value: folder?.ent?.DESA2 },
+            { label: "Cave", value: folder?.cave?.CAVENOM },
+            { label: "Numéro de marché", value: folder?.ent?.REFMAR },
+            { label: "Volume MRV (HL)", value: folder?.ent?.QTEMRV },
+          ],
+        },
+      ],
+      actionUrl: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${NUMDOS}`,
+      actionLabel: "Voir le dossier",
+    });
+  }
+
   // Correctif : `badIngres.length >= 0` était toujours vrai (y compris à 0),
   // ce qui déclenchait l'alerte "ingrédient à surveiller" à chaque appel.
   const badIngres = (INGRES ?? []).filter(
@@ -987,7 +1043,7 @@ export async function setMrvIngredients(req) {
           ],
         },
       ],
-      actionUrl: `${ADMIN_DOMAIN}/folders/${NUMDOS}`,
+      actionUrl: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${NUMDOS}`,
       actionLabel: "Voir le dossier",
     });
   }
@@ -1064,7 +1120,7 @@ export async function upsertResponses(req) {
       message: "Un questionnaire de déclaration vient d'être soumis.",
       recipient: DEV_FALLBACK_RECIPIENT,
       dossierCode: REFEXT,
-      actionUrl: `${ADMIN_DOMAIN}/folders/${REFEXT}/custom:wod:bfrcertif`,
+      actionUrl: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${REFEXT}/custom:wod:bfrcertif`,
       actionLabel: "Voir le questionnaire",
     });
   }
@@ -1098,7 +1154,7 @@ export async function upsertResponses(req) {
         dossierCode: REFEXT,
         desdos: folder?.ent?.DESA2,
         detailGroups,
-        actionUrl: `${DOMAIN}/folders/${REFEXT}/custom:wod:bfrcertif`,
+        actionUrl: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${REFEXT}/custom:wod:bfrcertif`,
         actionLabel: "Voir le questionnaire",
       });
     }
@@ -1112,7 +1168,7 @@ export async function upsertResponses(req) {
         dossierCode: REFEXT,
         desdos: folder?.ent?.DESA2,
         detailGroups,
-        actionUrl: `${DOMAIN}/folders/${REFEXT}/custom:wod:bfrcertif`,
+        actionUrl: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${REFEXT}/custom:wod:bfrcertif`,
         actionLabel: "Voir le questionnaire",
       });
     }
