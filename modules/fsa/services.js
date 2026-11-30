@@ -1199,6 +1199,47 @@ export async function getGestionnaires() {
   return result.recordset;
 }
 
+/**
+ * Postes (FSAGES) auxquels l'utilisateur est rattaché via
+ * FSAGES_UTILISATEURS — y compris ceux qui ne sont pas son poste
+ * USERSMANAGER (cas d'une personne qui en remplace une autre). Alimente le
+ * sélecteur « Agir en tant que » du front.
+ */
+export async function getMyGestionnaires(USRID) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+      SELECT DISTINCT g.NUMGES, g.NOMGES, g.SERVGES, g.VALGES, g.CREGES
+      FROM dbo.FSAGES g
+      INNER JOIN dbo.FSAGES_UTILISATEURS gu ON gu.GESID = g.GESID
+      WHERE gu.USRID = @USRID
+      ORDER BY g.NOMGES;
+    `,
+    inputs: { USRID: { type: sql.Int, value: USRID } },
+  });
+
+  return result.recordset;
+}
+
+/** L'utilisateur est-il rattaché au poste NUMGES (FSAGES_UTILISATEURS) ? */
+export async function isUserInGestionnaire(USRID, NUMGES) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+      SELECT TOP 1 g.SERVGES
+      FROM dbo.FSAGES g
+      INNER JOIN dbo.FSAGES_UTILISATEURS gu ON gu.GESID = g.GESID
+      WHERE gu.USRID = @USRID AND g.NUMGES = @NUMGES;
+    `,
+    inputs: {
+      USRID: { type: sql.Int, value: USRID },
+      NUMGES: { type: sql.VarChar(15), value: NUMGES },
+    },
+  });
+
+  return result.recordset.length > 0;
+}
+
 export async function getStatusGest(USRID) {
   const result = await runQuery({
     moduleUrl: import.meta.url,

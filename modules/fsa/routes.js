@@ -108,6 +108,20 @@ router.get(
   },
 );
 
+// Postes au nom desquels l'utilisateur peut agir (sélecteur « Agir en tant
+// que » du front) — cf. controllers.getMyGestionnaires / getActingIdentity.
+router.get(
+  "/gestionnaires/mine",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.getMyGestionnaires(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 router.get(
   "/gestionnaires/status",
   authMiddlewares.authVerifyMiddleware,

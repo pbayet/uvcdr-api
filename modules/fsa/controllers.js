@@ -99,6 +99,41 @@ function getUserIdentity(req) {
 }
 
 /**
+ * Identité « en tant que » : comme getUserIdentity, mais NUMGES peut être
+ * remplacé par le poste choisi dans le sélecteur « Agir en tant que » du
+ * front (paramètre ASNUMGES). Cas d'une personne qui en remplace une autre
+ * (ex. une valideuse du financier rattachée aussi au poste de la direction).
+ *
+ * Sécurité : le poste demandé n'est accepté que si l'utilisateur y est
+ * rattaché dans FSAGES_UTILISATEURS (Paramètres > Gestionnaires) ; sinon 403.
+ * Sans ASNUMGES, ou s'il vaut son propre poste, rien ne change.
+ *
+ * @param {object} req
+ * @param {object} params - paramètres bruts déjà lus (getRequestParams)
+ */
+async function getActingIdentity(req, params = {}) {
+  const identity = getUserIdentity(req);
+  const ASNUMGES =
+    typeof params.ASNUMGES === "string" ? params.ASNUMGES.trim() : "";
+
+  if (!ASNUMGES || ASNUMGES === identity.NUMGES) return identity;
+
+  const allowed =
+    identity.USRID != null &&
+    (await services.isUserInGestionnaire(identity.USRID, ASNUMGES));
+
+  if (!allowed) {
+    const err = new Error(
+      "Vous n'êtes pas rattaché à ce poste de travail : action impossible en son nom.",
+    );
+    err.status = 403;
+    throw err;
+  }
+
+  return { ...identity, NUMGES: ASNUMGES };
+}
+
+/**
  * Temps réel (config/websocket/wsManager.js, client @uvcdr/realtime côté
  * front) : même règle que ticketing/vinidoc, payload réduit aux identifiants
  * envoyé à tous les clients connectés. Chaque front recharge le dossier avec
@@ -829,6 +864,17 @@ export async function getGestionnaires() {
   return utils.formatGestionnairesByService(rawGestionnaires);
 }
 
+/**
+ * Postes au nom desquels l'utilisateur connecté peut agir : ceux auxquels il
+ * est rattaché (FSAGES_UTILISATEURS). Son propre poste USERSMANAGER est
+ * ajouté côté front s'il n'y figure pas.
+ */
+export async function getMyGestionnaires(req) {
+  const { USRID } = getUserIdentity(req);
+  if (USRID == null) return [];
+  return services.getMyGestionnaires(USRID);
+}
+
 export async function getStatusGest(req) {
   const { usrid } = v.statusGestQuerySchema.parse(
     (await requestUtils.getRequestParams(req)).params,
@@ -992,7 +1038,10 @@ export async function postFsa(req) {
   const formattedGestsMustValidate =
     utils.formatGestsMustValidate(gestsMustValidate);
 
-  const newRawsFsa = await services.getFsa(newNumDos, getUserIdentity(req).USRID);
+  const newRawsFsa = await services.getFsa(
+    newNumDos,
+    getUserIdentity(req).USRID,
+  );
   const newFormattedFsa = utils.formatFsasJson(
     newRawsFsa,
     formattedGestsMustValidate,
@@ -1083,6 +1132,7 @@ export async function duplicateFsa(req) {
 }
 
 export async function postValidation(req) {
+  const rawParams = (await requestUtils.getRequestParams(req)).params;
   const {
     NUMDOS,
     VALTYPCOD,
@@ -1091,11 +1141,9 @@ export async function postValidation(req) {
     VALALERTTGT,
     VALALERTSRV,
     LIENS_STRINGIFY: LIENS,
-  } = v.validationCreateSchema.parse(
-    (await requestUtils.getRequestParams(req)).params,
-  );
+  } = v.validationCreateSchema.parse(rawParams);
 
-  const { CREUSR, NUMGES, USRID } = getUserIdentity(req);
+  const { CREUSR, NUMGES, USRID } = await getActingIdentity(req, rawParams);
 
   await services.postValidation(
     NUMDOS,
@@ -1398,12 +1446,11 @@ async function notifyAlertRecipients({
  * ValidationCard). Renvoie le dossier à jour, comme postValidation.
  */
 export async function patchValidationAlert(req) {
+  const rawParams = (await requestUtils.getRequestParams(req)).params;
   const { NUMDOS, VALIDID, VALALERT, VALALERTTGT, VALALERTSRV } =
-    v.validationAlertPatchSchema.parse(
-      (await requestUtils.getRequestParams(req)).params,
-    );
+    v.validationAlertPatchSchema.parse(rawParams);
 
-  const { NUMGES, USRID } = getUserIdentity(req);
+  const { NUMGES, USRID } = await getActingIdentity(req, rawParams);
 
   const updated = await services.patchValidationAlert(
     NUMDOS,
@@ -1612,11 +1659,11 @@ export async function patchFsaNotes(req) {
 }
 
 export async function patchFsaPrixRevise(req) {
-  const { NUMDOS, ANNEE, PRIREV, REVNOT } = v.fsaPrixRevisePatchSchema.parse(
-    (await requestUtils.getRequestParams(req)).params,
-  );
+  const rawParams = (await requestUtils.getRequestParams(req)).params;
+  const { NUMDOS, ANNEE, PRIREV, REVNOT } =
+    v.fsaPrixRevisePatchSchema.parse(rawParams);
 
-  const { NUMGES } = getUserIdentity(req);
+  const { NUMGES } = await getActingIdentity(req, rawParams);
   // Même règle que FsaFolder.canRevisePrices(["DEV", "SUPERADMIN"]) côté front.
   const BYPASS = ["DEV", "SUPERADMIN"].includes(
     String(req?.payload?.permission ?? "").toUpperCase(),
@@ -1793,11 +1840,10 @@ export async function deleteFsa(req) {
 }
 
 export async function deleteValidation(req) {
-  const { NUMDOS } = v.validationDeleteSchema.parse(
-    (await requestUtils.getRequestParams(req)).params,
-  );
+  const rawParams = (await requestUtils.getRequestParams(req)).params;
+  const { NUMDOS } = v.validationDeleteSchema.parse(rawParams);
 
-  const { CREUSR, NUMGES } = getUserIdentity(req);
+  const { CREUSR, NUMGES } = await getActingIdentity(req, rawParams);
 
   await services.postValidation(NUMDOS, "DEL", "", NUMGES, CREUSR);
   // Une validation supprimée repart de zéro : ses liens aussi.
