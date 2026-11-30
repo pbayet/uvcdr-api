@@ -82,8 +82,10 @@ function toLike(SEARCH) {
 /**
  * Recherche de clients (select à chargement distant) : les LIMIT premiers
  * clients dont le code ou la raison sociale contient SEARCH, ou le client
- * BPCNUM (valeur déjà choisie). Même périmètre que getClients : les clients
- * du gestionnaire DEMA s'il en a, sinon tous. Une ligne par contact.
+ * BPCNUM (valeur déjà choisie). Sans SEARCH (liste initiale), même périmètre
+ * que getClients : les clients du gestionnaire DEMA s'il en a, sinon tous.
+ * Avec SEARCH, la recherche porte sur tous les clients sans exception.
+ * Une ligne par contact.
  */
 export async function searchClients({ DEMA, SEARCH, BPCNUM, LIMIT = 30 }) {
   const result = await runQuery({
@@ -101,7 +103,7 @@ export async function searchClients({ DEMA, SEARCH, BPCNUM, LIMIT = 30 }) {
       WHERE
         c.COD_GESTIONNAIRE <> ''
         AND c.RAIS_SOC_CLIENT <> ''
-        AND (@BPCNUM IS NOT NULL OR @HASDEMA = 0 OR c.COD_GESTIONNAIRE = @DEMA)
+        AND (@BPCNUM IS NOT NULL OR @SEARCH IS NOT NULL OR @HASDEMA = 0 OR c.COD_GESTIONNAIRE = @DEMA)
         AND (@BPCNUM IS NULL OR c.COD_CLIENT = @BPCNUM)
         AND (@SEARCH IS NULL OR c.COD_CLIENT LIKE @SEARCH OR c.RAIS_SOC_CLIENT LIKE @SEARCH)
         AND EXISTS (
