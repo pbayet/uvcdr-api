@@ -276,9 +276,12 @@ function buildFolderListQuery(extraWhere = "") {
     INTO #MSV
     FROM dbo.vw_FsaServicesMustValidate;
 
-    SELECT DISTINCT NUMDOS, GES_SERVGES AS SERVGES
+    -- LASTDAT : date du dernier avis du service (ordre des tirets de la
+    -- barre de validation sur FolderCard, du plus récent au plus ancien)
+    SELECT NUMDOS, GES_SERVGES AS SERVGES, MAX(CREDAT) AS LASTDAT
     INTO #VS
-    FROM dbo.vw_FsaValidations;
+    FROM dbo.vw_FsaValidations
+    GROUP BY NUMDOS, GES_SERVGES;
 
     CREATE CLUSTERED INDEX IX_MSV ON #MSV (NUMDOS);
     CREATE CLUSTERED INDEX IX_VS ON #VS (NUMDOS);
@@ -378,7 +381,8 @@ function buildFolderListQuery(extraWhere = "") {
     ) myval
     OUTER APPLY (
         -- #VS = services ayant rendu un avis (vw_FsaValidations, hors DEL)
-        SELECT STRING_AGG(vs.SERVGES, ',') AS SERVICES
+        SELECT STRING_AGG(vs.SERVGES, ',')
+                   WITHIN GROUP (ORDER BY vs.LASTDAT DESC) AS SERVICES
         FROM #VS vs
         WHERE vs.NUMDOS = e.NUMDOS
     ) valserv
@@ -440,6 +444,10 @@ function buildFolderListQuery(extraWhere = "") {
         -- Services dont le dernier avis est une validation partielle (VAP) :
         -- segments orange + badge "Validation partielle" sur FolderCard
         ISNULL(vap.SERVICES, '')     AS ENT_PARTIAL_SERVICES,
+        -- Dernier avis de chaque service (type, auteur, date), en JSON :
+        -- couleur et carte de détail de chaque tiret de la barre de
+        -- validation sur FolderCard
+        lastval.LAST_VALIDATIONS     AS ENT_LAST_VALIDATIONS,
         CAST(CASE WHEN refval.NUMDOS IS NOT NULL OR f.F_LEGACY_REF = 1 THEN 1 ELSE 0 END AS BIT) AS ENT_IS_REF
 
     FROM (
@@ -494,6 +502,29 @@ function buildFolderListQuery(extraWhere = "") {
         FROM #VAP vp
         WHERE vp.NUMDOS = f.ENT_NUMDOS
     ) vap
+    -- Dernier avis de chaque service (page affichée uniquement)
+    OUTER APPLY (
+        SELECT (
+            SELECT r.SERVGES, r.VALTYPCOD, r.GESNAM, r.CREDAT
+            FROM (
+                SELECT
+                    vw.GES_SERVGES AS SERVGES,
+                    vw.VALTYPCOD,
+                    vw.GES_GESNAM AS GESNAM,
+                    vw.CREDAT,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY vw.GES_SERVGES
+                        ORDER BY vw.CREDAT DESC, vw.VALIDID DESC
+                    ) AS RN
+                FROM dbo.vw_FsaValidations vw
+                WHERE vw.NUMDOS = f.ENT_NUMDOS
+                  AND vw.VALTYPCOD NOT IN ('NONE', 'DEL')
+            ) r
+            WHERE r.RN = 1
+            ORDER BY r.CREDAT DESC
+            FOR JSON PATH
+        ) AS LAST_VALIDATIONS
+    ) lastval
     ORDER BY f.F_SORTDAT DESC, f.ENT_NUMDOS DESC;
 
     -- Compteurs : après filtres / onglet entier

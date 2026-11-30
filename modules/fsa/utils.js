@@ -1,4 +1,25 @@
 import { utcToParisIso } from "../../core/utils/dates.utils.js";
+
+/**
+ * ENT_LAST_VALIDATIONS (FOR JSON PATH de la liste des dossiers) -> tableau.
+ * FOR JSON sérialise les DATETIME sans fuseau : ce sont des dates UTC
+ * (comme celles lues par le driver), d'où le "Z" ajouté avant conversion.
+ */
+function parseLastValidations(json) {
+  if (!json) return [];
+  try {
+    return JSON.parse(json).map((v) => ({
+      SERVGES: v.SERVGES,
+      VALTYPCOD: v.VALTYPCOD,
+      GESNAM: v.GESNAM ?? null,
+      CREDAT: v.CREDAT
+        ? utcToParisIso(/(Z|[+-]\d\d:\d\d)$/.test(v.CREDAT) ? v.CREDAT : `${v.CREDAT}Z`)
+        : null,
+    }));
+  } catch {
+    return [];
+  }
+}
 import { formatFiles } from "../files/utils.js";
 
 /* ═══════════════════════════════════════════════════════════════
@@ -406,6 +427,15 @@ function mapFolderListItem(row, mustValidateMap) {
     PARTIAL_SERVICES: (row.ENT_PARTIAL_SERVICES || "")
       .split(",")
       .filter(Boolean),
+
+    // Dernier avis de chaque service (type, auteur, date), du plus récent
+    // au plus ancien : barre de validation de FolderCard
+    LAST_VALIDATIONS: parseLastValidations(row.ENT_LAST_VALIDATIONS),
+
+    // Services dont le dernier avis est un refus (REF)
+    REFUSED_SERVICES: parseLastValidations(row.ENT_LAST_VALIDATIONS)
+      .filter((v) => v.VALTYPCOD === "REF")
+      .map((v) => v.SERVGES),
 
     // Nécessaire pour reconstruire le vrai statut quand CODETA = 'ARC'
     // (cf. setRelEtaDos côté front) : Refusé si une validation REF existe
