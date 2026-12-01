@@ -138,24 +138,38 @@ const EFFECTIVE_CODETA_SQL = `
             ELSE 'VAL'
         END`;
 
+// Dernier avis de chaque service sur chaque dossier (vw_FsaValidations, hors
+// DEL), matérialisé UNE fois dans #VW. PERF : la vue (ROW_NUMBER sur toute
+// FSAVALID + jointure USERSMANAGER) n'est pas filtrable par dossier — relue
+// dans une sous-requête corrélée, elle était recalculée en entier pour CHAQUE
+// dossier (ex : onglet Archives, ~700 dossiers : 7 s sur 8 s de requête).
+// Toutes les lectures "par dossier" de la liste passent donc par #VW.
+const LAST_VALIDATIONS_SQL = `
+    SELECT VALIDID, NUMDOS, GES_SERVGES AS SERVGES, VALTYPCOD,
+           GES_GESNAM AS GESNAM, CREDAT
+    INTO #VW
+    FROM dbo.vw_FsaValidations;
+
+    CREATE CLUSTERED INDEX IX_VW ON #VW (NUMDOS, SERVGES);`;
+
 // Validations partielles : services dont le DERNIER avis sur le dossier est
 // une VAP, matérialisés une fois dans #VAP (NUMDOS, SERVGES). Une VAP ne
 // compte pas comme validé dans vw_FsaCurrentStatus : le dossier reste "En
 // attente". Sert à la carte (segments orange, badge) et au pseudo-statut
-// "Validé partiellement" (code VAP) du filtre Statut.
+// "Validé partiellement" (code VAP) du filtre Statut. Nécessite #VW.
 const PARTIAL_VALIDATIONS_SQL = `
     SELECT NUMDOS, SERVGES
     INTO #VAP
     FROM (
         SELECT
             vw.NUMDOS,
-            vw.GES_SERVGES AS SERVGES,
+            vw.SERVGES,
             vw.VALTYPCOD,
             ROW_NUMBER() OVER (
-                PARTITION BY vw.NUMDOS, vw.GES_SERVGES
+                PARTITION BY vw.NUMDOS, vw.SERVGES
                 ORDER BY vw.CREDAT DESC, vw.VALIDID DESC
             ) AS RN
-        FROM dbo.vw_FsaValidations vw
+        FROM #VW vw
         WHERE vw.VALTYPCOD NOT IN ('NONE', 'DEL')
     ) p
     WHERE p.RN = 1 AND p.VALTYPCOD = 'VAP';
@@ -206,6 +220,22 @@ function alertFromMySql(fv) {
 function alertForMeSql(fv) {
   return `(${alertToMeSql(fv)} OR ${alertFromMySql(fv)})`;
 }
+
+// Alertes visibles par @USRID_VAL (alertForMeSql), matérialisées une fois
+// dans #ALR (NUMDOS, SERVGES, FROM_ME) : même règle que le détail — dernier
+// avis du service (#VW), ni NONE ni DEL, VALALERT lu dans FSAVALID.
+// FROM_ME = alerte "envoyée" par son service. Nécessite #VW.
+const ALERTS_SQL = `
+    SELECT a.NUMDOS, a.SERVGES,
+           CAST(CASE WHEN ${alertFromMySql("fv")} THEN 1 ELSE 0 END AS BIT) AS FROM_ME
+    INTO #ALR
+    FROM #VW a
+    INNER JOIN dbo.FSAVALID fv ON fv.VALIDID = a.VALIDID
+    WHERE fv.VALALERT = 1
+      AND a.VALTYPCOD NOT IN ('NONE', 'DEL')
+      AND ${alertForMeSql("fv")};
+
+    CREATE CLUSTERED INDEX IX_ALR ON #ALR (NUMDOS);`;
 
 // Filtres de la liste (recherche + selects), appliqués sur #FOLDERS (alias f).
 // Chaque paramètre NULL désactive son filtre. Les listes sont des tableaux
@@ -275,17 +305,19 @@ function buildFolderListQuery(extraWhere = "") {
     SELECT DISTINCT NUMDOS, SERVGES
     INTO #MSV
     FROM dbo.vw_FsaServicesMustValidate;
+    ${LAST_VALIDATIONS_SQL}
 
     -- LASTDAT : date du dernier avis du service (ordre des tirets de la
     -- barre de validation sur FolderCard, du plus récent au plus ancien)
-    SELECT NUMDOS, GES_SERVGES AS SERVGES, MAX(CREDAT) AS LASTDAT
+    SELECT NUMDOS, SERVGES, MAX(CREDAT) AS LASTDAT
     INTO #VS
-    FROM dbo.vw_FsaValidations
-    GROUP BY NUMDOS, GES_SERVGES;
+    FROM #VW
+    GROUP BY NUMDOS, SERVGES;
 
     CREATE CLUSTERED INDEX IX_MSV ON #MSV (NUMDOS);
     CREATE CLUSTERED INDEX IX_VS ON #VS (NUMDOS);
     ${PARTIAL_VALIDATIONS_SQL}
+    ${ALERTS_SQL}
     ${LEGACY_STATUS_SQL}
 
     SELECT
@@ -339,13 +371,7 @@ function buildFolderListQuery(extraWhere = "") {
         -- Filtre "En alerte" : même règle que ENT_ALERT_SERVICES (page),
         -- seulement les alertes adressées à l'utilisateur
         CAST(CASE WHEN EXISTS (
-            SELECT 1
-            FROM dbo.vw_FsaValidations vw
-            INNER JOIN dbo.FSAVALID fv ON fv.VALIDID = vw.VALIDID
-            WHERE vw.NUMDOS = e.NUMDOS
-              AND fv.VALALERT = 1
-              AND vw.VALTYPCOD NOT IN ('NONE', 'DEL')
-              AND ${alertForMeSql("fv")}
+            SELECT 1 FROM #ALR a WHERE a.NUMDOS = e.NUMDOS
         ) THEN 1 ELSE 0 END AS BIT) AS F_HAS_ALERT
 
     INTO #FOLDERS
@@ -479,23 +505,13 @@ function buildFolderListQuery(extraWhere = "") {
         FROM dbo.FSAVALID v4
         WHERE v4.NUMDOS = f.ENT_NUMDOS AND v4.VALTYPCOD = 'REF'
     ) refval
-    -- Mêmes validations que le détail (vw_FsaValidations), VALALERT lu
-    -- dans FSAVALID par VALIDID.
+    -- Alertes visibles par l'utilisateur (#ALR, cf. ALERTS_SQL)
     OUTER APPLY (
         SELECT
             STRING_AGG(CASE WHEN a.FROM_ME = 0 THEN a.SERVGES END, ',') AS SERVICES,
             STRING_AGG(CASE WHEN a.FROM_ME = 1 THEN a.SERVGES END, ',') AS SENT
-        FROM (
-            SELECT
-                vw.GES_SERVGES AS SERVGES,
-                CASE WHEN ${alertFromMySql("fv")} THEN 1 ELSE 0 END AS FROM_ME
-            FROM dbo.vw_FsaValidations vw
-            INNER JOIN dbo.FSAVALID fv ON fv.VALIDID = vw.VALIDID
-            WHERE vw.NUMDOS = f.ENT_NUMDOS
-              AND fv.VALALERT = 1
-              AND vw.VALTYPCOD NOT IN ('NONE', 'DEL')
-              AND ${alertForMeSql("fv")}
-        ) a
+        FROM #ALR a
+        WHERE a.NUMDOS = f.ENT_NUMDOS
     ) alr
     OUTER APPLY (
         SELECT STRING_AGG(vp.SERVGES, ',') AS SERVICES
@@ -508,15 +524,15 @@ function buildFolderListQuery(extraWhere = "") {
             SELECT r.SERVGES, r.VALTYPCOD, r.GESNAM, r.CREDAT
             FROM (
                 SELECT
-                    vw.GES_SERVGES AS SERVGES,
+                    vw.SERVGES,
                     vw.VALTYPCOD,
-                    vw.GES_GESNAM AS GESNAM,
+                    vw.GESNAM,
                     vw.CREDAT,
                     ROW_NUMBER() OVER (
-                        PARTITION BY vw.GES_SERVGES
+                        PARTITION BY vw.SERVGES
                         ORDER BY vw.CREDAT DESC, vw.VALIDID DESC
                     ) AS RN
-                FROM dbo.vw_FsaValidations vw
+                FROM #VW vw
                 WHERE vw.NUMDOS = f.ENT_NUMDOS
                   AND vw.VALTYPCOD NOT IN ('NONE', 'DEL')
             ) r
@@ -695,7 +711,9 @@ export async function getFolderFilters(
     query: `
       SET NOCOUNT ON;
       ${LEGACY_STATUS_SQL}
+      ${LAST_VALIDATIONS_SQL}
       ${PARTIAL_VALIDATIONS_SQL}
+      ${ALERTS_SQL}
 
       SELECT e.NUMDOS, e.NUMDEM, ${EFFECTIVE_CODETA_SQL} AS CODETA,
              COALESCE(lg.DESETA, cs.DESETA) AS DESETA
@@ -762,15 +780,7 @@ export async function getFolderFilters(
       SELECT COUNT(*) AS ALERT_COUNT
       FROM #TAB t
       WHERE t.CODETA NOT IN ('BRO', 'VAL')
-        AND EXISTS (
-            SELECT 1
-            FROM dbo.vw_FsaValidations vw
-            INNER JOIN dbo.FSAVALID fv ON fv.VALIDID = vw.VALIDID
-            WHERE vw.NUMDOS = t.NUMDOS
-              AND fv.VALALERT = 1
-              AND vw.VALTYPCOD NOT IN ('NONE', 'DEL')
-              AND ${alertForMeSql("fv")}
-        );
+        AND EXISTS (SELECT 1 FROM #ALR a WHERE a.NUMDOS = t.NUMDOS);
     `,
     inputs: {
       CODETA_VAL: { type: sql.VarChar(15), value: filter.CODETA_VAL },
