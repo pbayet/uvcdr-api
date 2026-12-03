@@ -257,3 +257,76 @@ describe("assistant ticketing :: reviewTicketingReply", () => {
     ).toEqual({ name: "deplacer_ticket", args: { numero: "TCK/261203/00002", statut: "En attente" } });
   });
 });
+
+describe("assistant ticketing :: reviewTicketingReply (modification et tâches)", () => {
+  const modifyRecap =
+    "Je vais modifier le ticket INF/000123/00001 (« Imprimante en panne ») :\n- Catégorie : aucune → Matériel > Imprimante\n- Ajout en copie : Marie Curie, Paul Martin\n\nJe fais ces modifications ? Réponds « oui » pour confirmer.";
+
+  it("modification annoncée sans appel → relance puis réponse honnête", () => {
+    const review = reviewTicketingReply({
+      content: "C'est fait, le ticket a été catégorisé en Matériel > Imprimante.",
+      executed: [],
+    });
+    expect(review.retry).toMatch(/modifier_ticket/);
+    expect(review.fallback).toMatch(/pas modifié/);
+  });
+
+  it("« oui » au récapitulatif de modification sans appel → le serveur appelle l'outil", () => {
+    const review = reviewTicketingReply({
+      content: "Parfait !",
+      executed: [],
+      messages: [
+        { role: "assistant", content: modifyRecap },
+        { role: "user", content: "oui" },
+      ],
+    });
+    expect(review.call).toEqual({
+      name: "modifier_ticket",
+      args: {
+        numero: "INF/000123/00001",
+        categorie: "Matériel",
+        sous_categorie_1: "Imprimante",
+        ajouter_en_copie: ["Marie Curie", "Paul Martin"],
+      },
+    });
+  });
+
+  it("récapitulatif de l'outil → affiché tel quel", () => {
+    expect(
+      reviewTicketingReply({
+        content: "Je vais mettre à jour la catégorie, ok ?",
+        executed: [
+          { name: "modifier_ticket", result: { a_confirmer: true, texte_a_afficher: modifyRecap } },
+        ],
+      }),
+    ).toEqual({ replace: modifyRecap });
+  });
+
+  it("modification réelle → réponse acceptée (pas confondue avec un déplacement)", () => {
+    expect(
+      reviewTicketingReply({
+        content: "Le ticket INF/000123/00001 a été mis à jour.",
+        executed: [{ name: "modifier_ticket", result: { modifie: true } }],
+      }),
+    ).toBeNull();
+  });
+
+  it("tâches annoncées sans gerer_taches → relance", () => {
+    expect(
+      reviewTicketingReply({
+        content: "J'ai ajouté les tâches « Tester » et « Commander ».",
+        executed: [],
+      })?.retry,
+    ).toMatch(/gerer_taches/);
+  });
+
+  it("« mets Paul en copie » n'est pas une demande de changement de statut", () => {
+    const review = reviewTicketingReply({
+      content: "Quel ticket ?",
+      executed: [],
+      messages: [{ role: "user", content: "mets Paul Martin en copie" }],
+    });
+    expect(review?.call?.name).not.toBe("deplacer_ticket");
+    expect(review?.retry ?? "").not.toMatch(/deplacer_ticket/);
+  });
+});

@@ -1,4 +1,5 @@
 import { looseText, isAffirmative } from "./tools.js";
+import { RECAP_LABELS, MODIFY_RECAP_INTRO } from "./editTools.js";
 
 /* ═══════════════════════════════════════════════════════════════
    Assistant Ticketing — garde-fou des réponses (reviewReply, cf.
@@ -12,7 +13,9 @@ import { looseText, isAffirmative } from "./tools.js";
    - action annoncée mais non faite → relance du modèle avec une consigne,
      puis, si elle échoue, réponse honnête à la place ;
    - récapitulatif de création écrit sans l'outil, ou confirmation de
-     l'utilisateur restée sans appel → relance du modèle.
+     l'utilisateur restée sans appel → relance du modèle ;
+   - même chose pour la modification d'un ticket (modifier_ticket) et
+     l'ajout de tâches (gerer_taches).
 ═══════════════════════════════════════════════════════════════ */
 
 /** Réponse qui affirme qu'un ticket a été créé. */
@@ -30,6 +33,17 @@ function looksLikeRecap(text) {
 /** Réponse qui affirme qu'un statut a été changé. */
 const CLAIMS_MOVED =
   /\b(est|a ete) (maintenant |desormais |bien )*(passe|deplace|mis|remis) (en|au|a|dans)\b|\bpasse de .+ a\b|\bstatut (a ete |est )?(bien )?(change|modifie|mis a jour)\b/;
+
+/** Réponse qui affirme qu'un ticket a été modifié (classification…). */
+const CLAIMS_MODIFIED =
+  /\b(a ete|ont ete|est|sont|bien) (bien )?(modifie|modifies|mis a jour|mise a jour|categorise|classe|reclasse|priorise|rattache|associe|associes|ajoute|ajoutes|ajoutee|ajoutees|retire|retires|retiree|retirees|transfere|reaffecte)\b|\bj ai (bien )?(modifie|mis a jour|categorise|classe|ajoute|retire|rattache|associe|change)\b|\bmodification(s)? (est |sont )?(effectuee|faite|enregistree|appliquee)s?\b/;
+
+/** Réponse qui parle de tâches ajoutées ou faites. */
+const MENTIONS_TASKS = /\btaches?\b/;
+
+/** La demande porte sur une modification (pas un changement de statut). */
+const EDIT_TOPIC =
+  /\b(copie|cc|priorite|prioritaire|categorie|categoriser|categorise|sous categorie|classification|classer|classe|projet|projets|service|services|demandeur|tache|taches)\b/;
 
 /** Demande (impérative) de changement de statut. */
 const MOVE_REQUEST =
@@ -85,9 +99,90 @@ export function parseCreationRecap(reply) {
   const service = field("Service");
   const description = field("Description");
   const priorite = field("Priorit[ée]");
+  const demandeur = field("Demandeur");
+  const list = (label) =>
+    field(label)
+      ?.split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+  const en_copie = list("En copie");
+  const projets = list("Projets");
+  const services_associes = list("Services associ[ée]s");
   if (!titre || !service || !description) return null;
-  return { titre, description, service, ...(priorite ? { priorite } : {}) };
+  return {
+    titre,
+    description,
+    service,
+    ...(priorite ? { priorite } : {}),
+    ...(demandeur ? { demandeur } : {}),
+    ...(en_copie?.length ? { en_copie } : {}),
+    ...(projets?.length ? { projets } : {}),
+    ...(services_associes?.length ? { services_associes } : {}),
+  };
 }
+
+/**
+ * Relit le récapitulatif de modifier_ticket (texte_a_afficher,
+ * éventuellement remis en forme : gras, puces) pour en retrouver les
+ * valeurs à passer à l'outil.
+ */
+export function parseModificationRecap(reply) {
+  const text = String(reply ?? "").replace(/\*+/g, "");
+  const numero = text.match(
+    new RegExp(`${MODIFY_RECAP_INTRO}\\s+([A-Za-z0-9_-]+\\/\\d{4,8}\\/\\d{3,6})`, "i"),
+  )?.[1];
+  if (!numero) return null;
+  const field = (label) =>
+    text
+      .match(new RegExp(`^\\s*[-•]?\\s*${label}\\s*:\\s*(.+)$`, "im"))?.[1]
+      ?.trim();
+  const after = (value) => value?.split("→").at(-1).trim();
+  const list = (value) =>
+    value
+      ?.split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+
+  const args = { numero };
+  const demandeur = after(field(RECAP_LABELS.demandeur));
+  if (demandeur) args.demandeur = demandeur;
+  const service = after(field(RECAP_LABELS.service));
+  if (service) args.service = service;
+  const priorite = after(field("Priorit[ée]"));
+  if (priorite) args.priorite = priorite;
+  const categorie = after(field("Cat[ée]gorie"));
+  if (categorie) {
+    const [cat, sc1, sc2, sc3] = categorie.split(">").map((x) => x.trim());
+    Object.assign(
+      args,
+      Object.fromEntries(
+        Object.entries({
+          categorie: cat,
+          sous_categorie_1: sc1,
+          sous_categorie_2: sc2,
+          sous_categorie_3: sc3,
+        }).filter(([, val]) => val),
+      ),
+    );
+  }
+  for (const key of [
+    "ajouter_en_copie",
+    "retirer_de_copie",
+    "ajouter_services_associes",
+    "retirer_services_associes",
+    "ajouter_projets",
+    "retirer_projets",
+  ]) {
+    const values = list(field(RECAP_LABELS[key]));
+    if (values?.length) args[key] = values;
+  }
+  return Object.keys(args).length > 1 ? args : null;
+}
+
+const MODIFY_FALLBACK =
+  "Je n'ai pas modifié le ticket. Redis-moi quel ticket et ce qu'il faut changer, et je te prépare le récapitulatif à confirmer.";
+const TASKS_FALLBACK =
+  "Je n'ai pas encore touché aux tâches. Redis-moi quel ticket et quelles tâches, et je m'en occupe.";
 
 const CREATE_FALLBACK =
   "Je n'ai pas créé le ticket. Redis-moi le titre, la description et le service destinataire, et je te prépare le récapitulatif à confirmer.";
@@ -117,6 +212,14 @@ export function reviewTicketingReply({
   const created = ran("creer_ticket").some((e) => e.result?.cree);
   const createCalled = ran("creer_ticket").length > 0;
   const moved = ran("deplacer_ticket").some((e) => e.result?.deplace);
+  const modifyCalled = ran("modifier_ticket").length > 0;
+  const modified = ran("modifier_ticket").some((e) => e.result?.modifie);
+  const tasksCalled = ran("gerer_taches").length > 0;
+  const tasksDone = ran("gerer_taches").some((e) => e.result?.fait);
+  const editCalled = modifyCalled || tasksCalled || ran("options_ticket").length > 0;
+  const previousReply = looseText(lastByRole(messages, "assistant")).toLowerCase();
+  const userText = looseText(lastByRole(messages, "user")).toLowerCase();
+  const modifyRecapShown = previousReply.includes(looseText(MODIFY_RECAP_INTRO).toLowerCase());
 
   // Déplacement réel mais réponse qui ne le dit pas (le modèle part
   // parfois sur autre chose) : phrase factuelle à la place.
@@ -137,7 +240,51 @@ export function reviewTicketingReply({
     };
   }
 
-  if (!moved && CLAIMS_MOVED.test(text)) {
+  // Tâches annoncées sans gerer_taches.
+  if (!tasksDone && !created && MENTIONS_TASKS.test(text) && CLAIMS_MODIFIED.test(text)) {
+    return {
+      retry:
+        "ATTENTION : aucune tâche n'a été ajoutée ni terminée pendant cette réponse (gerer_taches n'a pas été appelé ou n'a rien fait). Si l'utilisateur l'a demandé, appelle MAINTENANT gerer_taches. Sinon, réponds sans prétendre l'avoir fait.",
+      fallback: TASKS_FALLBACK,
+    };
+  }
+
+  // Modification annoncée sans modifier_ticket.
+  if (!modified && !tasksDone && !moved && !created && CLAIMS_MODIFIED.test(text)) {
+    return {
+      retry:
+        "ATTENTION : le ticket n'a pas été modifié pendant cette réponse (modifier_ticket n'a pas été appelé ou n'a rien modifié). Si l'utilisateur a confirmé un récapitulatif de modification, appelle MAINTENANT modifier_ticket avec exactement les mêmes valeurs. Sinon, réponds sans prétendre avoir modifié quoi que ce soit.",
+      fallback: MODIFY_FALLBACK,
+    };
+  }
+
+  // Récapitulatif de modification renvoyé par l'outil : affiché tel quel
+  // (le « oui » qui suit doit retrouver ces valeurs exactes).
+  const pendingEdit = ran("modifier_ticket").at(-1)?.result;
+  if (!modified && pendingEdit?.a_confirmer && pendingEdit.texte_a_afficher) {
+    return { replace: pendingEdit.texte_a_afficher };
+  }
+
+  // « oui » de l'utilisateur à un récapitulatif de modification, sans appel.
+  if (!modifyCalled && modifyRecapShown && isAffirmative(lastByRole(messages, "user"))) {
+    const args = parseModificationRecap(lastByRole(messages, "assistant"));
+    if (args) return { call: { name: "modifier_ticket", args }, fallback: MODIFY_FALLBACK };
+    return {
+      retry:
+        "L'utilisateur vient de confirmer le récapitulatif de modification : appelle MAINTENANT modifier_ticket avec exactement les valeurs de ce récapitulatif.",
+      fallback: MODIFY_FALLBACK,
+    };
+  }
+
+  // Récapitulatif de modification rédigé à la main : on veut celui de l'outil.
+  if (!modifyCalled && text.includes(looseText(MODIFY_RECAP_INTRO).toLowerCase())) {
+    return {
+      retry:
+        "N'écris pas le récapitulatif toi-même : appelle modifier_ticket avec le ticket et les seuls champs à changer ; l'outil renvoie le texte à afficher (texte_a_afficher).",
+    };
+  }
+
+  if (!moved && !modified && !tasksDone && CLAIMS_MOVED.test(text)) {
     return {
       retry:
         "ATTENTION : aucun statut n'a été changé pendant cette réponse (deplacer_ticket n'a pas été appelé ou n'a rien déplacé). Si l'utilisateur a demandé ce changement, appelle MAINTENANT deplacer_ticket. Sinon, réponds sans prétendre l'avoir fait.",
@@ -154,9 +301,9 @@ export function reviewTicketingReply({
   }
 
   // « oui » de l'utilisateur à un récapitulatif de création, sans appel.
-  const previousReply = looseText(lastByRole(messages, "assistant")).toLowerCase();
   if (
     !createCalled &&
+    !modifyRecapShown &&
     isAffirmative(lastByRole(messages, "user")) &&
     looksLikeRecap(previousReply)
   ) {
@@ -181,10 +328,9 @@ export function reviewTicketingReply({
   // Demande de création restée sans appel à creer_ticket (réponse vide de
   // sens ou récapitulatif oublié) : on relance, sauf si le modèle demande
   // une information manquante.
-  const userAsk = looseText(lastByRole(messages, "user")).toLowerCase();
   if (
     !createCalled &&
-    CREATE_REQUEST.test(userAsk) &&
+    CREATE_REQUEST.test(userText) &&
     !/\?\s*$/.test(String(content ?? "").trim())
   ) {
     return {
@@ -199,8 +345,11 @@ export function reviewTicketingReply({
   // (le modèle refuse ou répond de lui-même, parfois à tort) : c'est
   // l'outil qui vérifie les droits et exécute.
   const moveCalled = ran("deplacer_ticket").length > 0;
-  const userText = looseText(lastByRole(messages, "user")).toLowerCase();
-  if (!moveCalled && MOVE_REQUEST.test(userText)) {
+  // « mets Paul en copie », « passe la priorité en haute » : modification,
+  // pas changement de statut (sauf statut explicitement cité).
+  const isEditRequest =
+    editCalled || (EDIT_TOPIC.test(userText) && !targetStatus(userText));
+  if (!moveCalled && !isEditRequest && MOVE_REQUEST.test(userText)) {
     // Ticket et statut explicites : le serveur appelle l'outil (qui
     // vérifie les droits) ; sinon on relance le modèle.
     // Sans numéro, une demande qui ne contient rien d'autre que le verbe,

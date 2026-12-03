@@ -16,6 +16,7 @@ Un utilisateur voit les tickets qu'il a créés, ceux qui lui sont assignés, ce
 - **Titre** et **description** de la demande, pièces jointes éventuelles.
 - **Statut** (colonne du tableau Kanban) et **priorité**.
 - **Classification** (réservée au service principal) : catégorie et jusqu'à trois niveaux de sous-catégories.
+- Les **catégories** et sous-catégories sont définies par les services (page « Catégories »), les **projets** par leurs créateurs (page « Projets ») : on choisit toujours parmi celles qui existent.
 - **Planification** : dates de début et de fin prévues et réelles, ou temps prévu et temps réellement passé.
 - **Commentaires** : publics (visibles par tous les intervenants) ou privés (visibles par leur seul auteur).
 - **Tâches** (liste de choses à faire), **tickets liés** et **tickets fusionnés** : des tickets fusionnés partagent toujours le même statut.

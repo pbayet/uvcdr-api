@@ -3,6 +3,19 @@ import * as services from "../services.js";
 import * as utils from "../utils.js";
 import * as v from "../validators.js";
 import { createTicketAs, updateTicketAs } from "../controllers.js";
+import {
+  normalize,
+  looseText,
+  pickOne,
+  memo,
+  loadPeople,
+  findPerson,
+  loadMyProjects,
+  projectsForService,
+  matchAll,
+} from "./references.js";
+
+export { normalize, looseText, pickOne };
 
 /* ═══════════════════════════════════════════════════════════════
    Assistant IA Unisson — outils Ticketing
@@ -13,28 +26,32 @@ import { createTicketAs, updateTicketAs } from "../controllers.js";
    assigné, membre d'un service attribué, projet, copie) sont visibles ; un
    ticket non visible est présenté comme introuvable.
 
-   Écriture (deux seules actions autorisées) :
+   Écriture :
    - creer_ticket : création seulement, toujours au statut initial
      « Nouveau », après CONFIRMATION explicite de l'utilisateur sur un
-     récapitulatif (cf. isConfirmedCreation) ;
+     récapitulatif (cf. isConfirmedCreation) ; demandeur, copie, projets et
+     services associés facultatifs, pris dans les référentiels existants
+     (cf. references.js) ;
    - deplacer_ticket : changement de statut, avec EXACTEMENT les règles du
      drag & drop du Kanban (canDrag / canDrop de useKanbanDragDrop.ts côté
      front, cf. allowedTargetStatuses), revérifiées ici côté serveur.
    Les deux passent par les mêmes fonctions que les routes POST / et PUT /
    (createTicketAs / updateTicketAs) : temps réel, emails, fusion et
    journal des changements identiques à une action faite à l'écran.
+   Modification d'un ticket (classification, personnes, projets) et
+   tâches : cf. editTools.js.
 ═══════════════════════════════════════════════════════════════ */
 
 const MAX_ROWS = 20;
 const MAX_NOTES = 15;
-const MAX_TEXT = 600;
+export const MAX_TEXT = 600;
 
 /** Statuts entre lesquels le demandeur peut basculer SON ticket (cf. front). */
 export const REQUESTER_TOGGLE_CODES = ["RSLV", "CLSD"];
 /** Statut qui exige un commentaire (modale « mise en attente » du Kanban). */
 export const WAIT_CODE = "WAIT";
 /** Statut initial d'un ticket créé par l'assistant. */
-const NEW_CODE = "NEW";
+export const NEW_CODE = "NEW";
 
 const LOCATIONS = ["en_cours", "clotures", "supprimes", "tous"];
 const SCOPES = ["tous", "crees_par_moi", "assignes_a_moi", "mes_services"];
@@ -44,29 +61,13 @@ const SCOPES = ["tous", "crees_par_moi", "assignes_a_moi", "mes_services"];
 ───────────────────────────────────────────── */
 
 /** ISO (utcToParisIso) -> "JJ/MM/AAAA". */
-function frDate(iso) {
+export function frDate(iso) {
   if (!iso || typeof iso !== "string" || iso.length < 10) return null;
   return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 }
 
-/** Majuscules sans accents, pour comparer des libellés saisis librement. */
-export function normalize(text) {
-  return String(text ?? "")
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toUpperCase()
-    .trim();
-}
-
-/** Comparaison souple : sans accents, ponctuation ni espaces multiples. */
-export function looseText(text) {
-  return normalize(text)
-    .replace(/[^A-Z0-9]+/g, " ")
-    .trim();
-}
-
 /** Texte libre (éventuellement HTML) ramené à une ligne, tronqué. */
-function plainText(text, max = MAX_TEXT) {
+export function plainText(text, max = MAX_TEXT) {
   const value = String(text ?? "")
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/g, " ")
@@ -77,7 +78,7 @@ function plainText(text, max = MAX_TEXT) {
 }
 
 /** Supprime les clés vides (null, undefined, "", tableaux/objets vides). */
-function compact(obj) {
+export function compact(obj) {
   return Object.fromEntries(
     Object.entries(obj).filter(([, value]) => {
       if (value === null || value === undefined) return false;
@@ -90,44 +91,12 @@ function compact(obj) {
 }
 
 /** Numéro de ticket (TCKCOD), forme XXX/NNNNNN/NNNNN. */
-const numeroSchema = z
+export const numeroSchema = z
   .string()
   .trim()
   .min(1)
   .max(30)
   .regex(/^[A-Za-z0-9/_-]+$/, "Numéro de ticket invalide.");
-
-/**
- * Choisit UN élément d'après un libellé saisi librement (code ou nom) :
- * correspondance exacte d'abord, puis partielle si elle est unique.
- * @returns {object|null}
- */
-export function pickOne(input, items, keysOf) {
-  const wanted = looseText(input);
-  if (!wanted) return null;
-  const candidates = items.map((item) => ({
-    item,
-    keys: keysOf(item).map(looseText).filter(Boolean),
-  }));
-  const exact = candidates.filter((c) => c.keys.includes(wanted));
-  if (exact.length === 1) return exact[0].item;
-  const partial = candidates.filter((c) =>
-    c.keys.some((k) => k.startsWith(wanted) || k.includes(wanted)),
-  );
-  return partial.length === 1 ? partial[0].item : null;
-}
-
-/** Mémorise un chargement le temps de la requête (cf. buildTicketingUser). */
-function memo(user, key, load) {
-  user.cache ??= new Map();
-  if (!user.cache.has(key)) {
-    const promise = load();
-    // Un échec ne doit pas rester en cache pour l'appel suivant.
-    promise.catch(() => user.cache?.delete(key));
-    user.cache.set(key, promise);
-  }
-  return user.cache.get(key);
-}
 
 /** Statuts, priorités et services actifs (référentiels de l'appli). */
 export function loadLookups(user) {
@@ -150,7 +119,7 @@ export function loadLookups(user) {
 }
 
 /** Tous les tickets visibles par l'utilisateur (droits de l'appli). */
-function loadTickets(user) {
+export function loadTickets(user) {
   if (!user.USRID) return Promise.resolve([]);
   return memo(user, "tickets", async () =>
     utils.formatTickets(await services.getTickets(user.USRID)),
@@ -158,7 +127,7 @@ function loadTickets(user) {
 }
 
 /** Les tickets ont changé (création, statut) : on les relira. */
-function invalidateTickets(user) {
+export function invalidateTickets(user) {
   user.cache?.delete("tickets");
 }
 
@@ -173,7 +142,7 @@ export async function loadTicket(numero, user) {
   return utils.formatTickets(rows)[0] ?? null;
 }
 
-function notFound(numero) {
+export function notFound(numero) {
   return {
     trouve: false,
     message: `Aucun ticket accessible avec le numéro « ${numero} ». Ne devine jamais un numéro : utilise rechercher_tickets pour retrouver le bon.`,
@@ -181,7 +150,7 @@ function notFound(numero) {
 }
 
 /** Où se trouve le ticket : Kanban, tickets clôturés ou supprimé. */
-function ticketLocation(ticket) {
+export function ticketLocation(ticket) {
   if (ticket.DLTD) return "supprimes";
   if (ticket.CLSDAT) return "clotures";
   return "en_cours";
@@ -219,6 +188,21 @@ export function allowedTargetStatuses(ticket, USRID, statuses) {
     if (ticket.MYSRV && !ticket.DLTD) return true;
     return isRequesterToggle && REQUESTER_TOGGLE_CODES.includes(s.CODE);
   });
+}
+
+/** Tâches du ticket visibles par l'utilisateur (publiques ou à lui). */
+export async function loadTodos(ticket, user) {
+  if (!user.USRID || !ticket?.TCKID) return [];
+  return utils.formatTodos(
+    await services.getTodosByTicket(user.USRID, ticket.TCKID),
+  );
+}
+
+/** Services dont l'utilisateur est membre (référentiel des services). */
+export function myServices(user, lookups) {
+  return lookups.services.filter((s) =>
+    (s.MEMBERS ?? []).some((m) => String(m.USRID) === String(user.USRID)),
+  );
 }
 
 /** Ligne de liste -> résumé pour le modèle. */
@@ -315,7 +299,7 @@ export function ordinalInLastUserMessage(messages = []) {
  * l'utilisateur prime) ou numéro passé par le modèle.
  * @returns {{ numero: string } | { erreur: object }}
  */
-function resolveTicketRef({ numero, position }, messages) {
+export function resolveTicketRef({ numero, position }, messages) {
   const listed = numbersInLastReply(messages);
   const choosesFromList =
     position != null || (numero != null && listed.includes(numero));
@@ -489,7 +473,7 @@ const rechercherTickets = {
 const lireTicket = {
   name: "lire_ticket",
   description:
-    "Lit le détail d'un ticket à partir de son numéro exact, tel que renvoyé par un outil : titre, description, statut, priorité, service(s), catégorie, demandeur, personne assignée, dates et planification, personnes en copie, projets, commentaires et commentaires de changement de statut, et les statuts vers lesquels l'utilisateur peut le déplacer.",
+    "Lit le détail d'un ticket à partir de son numéro exact, tel que renvoyé par un outil : titre, description, statut, priorité, service(s), catégorie, demandeur, personne assignée, dates et planification, personnes en copie, projets, tâches, commentaires et commentaires de changement de statut, et les statuts vers lesquels l'utilisateur peut le déplacer.",
   parameters: {
     type: "object",
     properties: {
@@ -512,6 +496,8 @@ const lireTicket = {
     const notes = (ticket.NOTES ?? []).filter(
       (n) => n.PUBLIC || String(n.USRID) === String(user.USRID),
     );
+    // Tâches visibles par l'utilisateur (publiques, ou privées à lui).
+    const todos = await loadTodos(ticket, user);
 
     const cat = ticket.CAT ?? {};
     return compact({
@@ -544,6 +530,9 @@ const lireTicket = {
       en_copie: (ticket.CC ?? []).map((c) => c.USRNAM),
       projets: (ticket.PROJECTS ?? []).map((p) => p.NAME),
       pieces_jointes: (ticket.PJS ?? []).length || null,
+      taches: todos.map((t) =>
+        compact({ tache: t.LABEL, faite: t.DONE, section: t.SECTION || null }),
+      ),
       commentaires: notes.slice(-MAX_NOTES).map((n) =>
         compact({
           par: n.USRNAM,
@@ -637,11 +626,60 @@ const ouvrirTicket = {
    Outils — écriture
 ───────────────────────────────────────────── */
 
+/**
+ * Résout une liste de libellés saisis librement dans `items` (sans
+ * doublon). Au premier libellé inconnu ou ambigu, renvoie `erreur` avec les
+ * possibilités : rien n'est jamais choisi au hasard.
+ * @returns {{ items: object[] } | { erreur: object }}
+ */
+export function resolveMany(inputs, items, keysOf, { label, plural, nameOf }) {
+  const picked = [];
+  for (const input of inputs ?? []) {
+    const found = matchAll(input, items, keysOf);
+    if (found.length !== 1) {
+      return {
+        erreur: compact({
+          message: found.length
+            ? `Plusieurs ${plural} correspondent à « ${input} » : demande lequel à l'utilisateur.`
+            : `${label} « ${input} » introuvable parmi les ${plural} possibles. N'en invente pas : choisis dans la liste ou demande à l'utilisateur.`,
+          possibles: (found.length ? found : items).slice(0, 40).map(nameOf),
+        }),
+      };
+    }
+    if (!picked.includes(found[0])) picked.push(found[0]);
+  }
+  return { items: picked };
+}
+
+/** Personnes (noms ou emails) -> utilisateurs actifs existants. */
+export async function resolvePeople(inputs, user) {
+  if (!inputs?.length) return { items: [] };
+  const people = await loadPeople(user);
+  const picked = [];
+  for (const input of inputs) {
+    const found = findPerson(input, people);
+    if (!found.person) {
+      return {
+        erreur: compact({
+          message: `${found.erreur} N'invente personne : demande à l'utilisateur de préciser (prénom et nom).`,
+          personnes_possibles: found.candidats,
+        }),
+      };
+    }
+    if (!picked.includes(found.person)) picked.push(found.person);
+  }
+  return { items: picked };
+}
+
+/** Liste de noms pour un récapitulatif. */
+export const namesOf = (list) => list.map((x) => x.NAME).join(", ");
+
 const creerTicket = {
   name: "creer_ticket",
   description:
-    "Crée un NOUVEAU ticket (statut « Nouveau ») au nom de l'utilisateur, adressé à un service. " +
+    "Crée un NOUVEAU ticket (statut « Nouveau ») adressé à un service. " +
     "Ne l'appelle que si l'utilisateur demande de créer un ticket. Il te faut un titre court, une description et le service destinataire ; demande ce qui manque au lieu de l'inventer. " +
+    "Facultatif, seulement si l'utilisateur le demande : la priorité, le demandeur (si le ticket est demandé pour quelqu'un d'autre), les personnes en copie, les projets et les services associés. " +
     "Appelle-le directement, sans écrire de récapitulatif toi-même : le premier appel ne crée rien et renvoie `texte_a_afficher`, le récapitulatif à recopier tel quel ; quand l'utilisateur répond « oui », rappelle l'outil avec exactement les mêmes valeurs.",
   parameters: {
     type: "object",
@@ -650,6 +688,25 @@ const creerTicket = {
       description: { type: "string", description: "Description de la demande ou du problème." },
       service: { type: "string", description: "Nom du service destinataire (cf. liste des services)." },
       priorite: { type: "string", description: "Priorité (nom, cf. liste des priorités). Facultatif." },
+      demandeur: {
+        type: "string",
+        description: "Prénom et nom du demandeur, si ce n'est pas l'utilisateur lui-même. Facultatif.",
+      },
+      en_copie: {
+        type: "array",
+        items: { type: "string" },
+        description: "Prénoms et noms des personnes à mettre en copie. Facultatif.",
+      },
+      projets: {
+        type: "array",
+        items: { type: "string" },
+        description: "Noms des projets auxquels rattacher le ticket. Facultatif.",
+      },
+      services_associes: {
+        type: "array",
+        items: { type: "string" },
+        description: "Autres services à qui attribuer aussi le ticket. Facultatif.",
+      },
     },
     required: ["titre", "description", "service"],
     additionalProperties: false,
@@ -659,9 +716,14 @@ const creerTicket = {
     description: z.string().trim().min(1).max(2000),
     service: z.string().trim().min(1).max(100),
     priorite: z.string().trim().max(50).optional(),
+    demandeur: z.string().trim().max(150).optional(),
+    en_copie: z.array(z.string().trim().min(1).max(150)).max(20).optional(),
+    projets: z.array(z.string().trim().min(1).max(150)).max(10).optional(),
+    services_associes: z.array(z.string().trim().min(1).max(100)).max(10).optional(),
   }),
   canUse: (user) => Boolean(user.USRID),
-  async run({ titre, description, service, priorite }, { user, addAction, messages }) {
+  async run(args, { user, addAction, messages }) {
+    const { titre, description, service, priorite } = args;
     const lookups = await loadLookups(user);
 
     const srv = pickOne(service, lookups.services, (s) => [s.NAME]);
@@ -685,12 +747,72 @@ const creerTicket = {
       }
     }
 
+    // Demandeur : n'importe quel utilisateur actif (liste « Demandeur » du
+    // formulaire) ; par défaut, l'utilisateur lui-même.
+    let requester = null;
+    if (args.demandeur) {
+      const found = await resolvePeople([args.demandeur], user);
+      if (found.erreur) return { cree: false, ...found.erreur };
+      requester = found.items[0];
+      if (String(requester.USRID) === String(user.USRID)) requester = null;
+    }
+    const requesterId = requester?.USRID ?? user.USRID;
+
+    // En copie : utilisateurs actifs, hors demandeur (comme le formulaire).
+    const cc = await resolvePeople(args.en_copie, user);
+    if (cc.erreur) return { cree: false, ...cc.erreur };
+    const ccPeople = cc.items.filter((p) => String(p.USRID) !== String(requesterId));
+
+    // Projets : ceux de l'utilisateur liés au service destinataire.
+    let projects = [];
+    if (args.projets?.length) {
+      const allowed = projectsForService(await loadMyProjects(user), srv.SRVID);
+      if (!allowed.length) {
+        return {
+          cree: false,
+          message: `L'utilisateur n'a aucun projet lié au service ${srv.NAME} : le ticket ne peut pas y être rattaché. Dis-le simplement.`,
+        };
+      }
+      const found = resolveMany(args.projets, allowed, (p) => [p.NAME], {
+        label: "Projet",
+        plural: "projets",
+        nameOf: (p) => p.NAME,
+      });
+      if (found.erreur) return { cree: false, ...found.erreur };
+      projects = found.items;
+    }
+
+    // Services associés : réservés aux membres d'un service (le champ
+    // n'apparaît qu'à eux dans le formulaire de création).
+    let extraServices = [];
+    if (args.services_associes?.length) {
+      if (!myServices(user, lookups).length) {
+        return {
+          cree: false,
+          message:
+            "Seuls les membres d'un service peuvent attribuer un ticket à plusieurs services : dis-le à l'utilisateur et propose un seul service.",
+        };
+      }
+      const found = resolveMany(
+        args.services_associes,
+        lookups.services.filter((s) => s.SRVID !== srv.SRVID),
+        (s) => [s.NAME],
+        { label: "Service", plural: "services", nameOf: (s) => s.NAME },
+      );
+      if (found.erreur) return { cree: false, ...found.erreur };
+      extraServices = found.items;
+    }
+
     const newStatus = lookups.statuses.find((s) => s.CODE === NEW_CODE);
     const recapitulatif = compact({
       titre,
       description,
       service: srv.NAME,
+      services_associes: extraServices.map((s) => s.NAME),
       priorite: pri?.NAME,
+      demandeur: requester?.NAME,
+      en_copie: ccPeople.map((p) => p.NAME),
+      projets: projects.map((p) => p.NAME),
       statut: newStatus?.NAME ?? "Nouveau",
     });
 
@@ -705,7 +827,11 @@ const creerTicket = {
           "Je vais créer ce ticket :",
           `- Titre : « ${titre} »`,
           `- Service : ${srv.NAME}`,
+          extraServices.length ? `- Services associés : ${namesOf(extraServices)}` : null,
           pri ? `- Priorité : ${pri.NAME}` : null,
+          requester ? `- Demandeur : ${requester.NAME}` : null,
+          ccPeople.length ? `- En copie : ${namesOf(ccPeople)}` : null,
+          projects.length ? `- Projets : ${namesOf(projects)}` : null,
           `- Description : ${description}`,
           "",
           "Je le crée ? Réponds « oui » pour confirmer.",
@@ -715,12 +841,12 @@ const creerTicket = {
       };
     }
 
-    // Garde-fou anti-doublon : même titre créé par l'utilisateur il y a
-    // moins de 10 minutes (ex. un « oui » répété).
+    // Garde-fou anti-doublon : même titre créé par l'utilisateur (ou pour
+    // le même demandeur) il y a moins de 10 minutes (ex. un « oui » répété).
     const recentLimit = Date.now() - 10 * 60 * 1000;
     const duplicate = (await loadTickets(user)).find(
       (t) =>
-        String(t.CREUSR) === String(user.USRID) &&
+        [String(user.USRID), String(requesterId)].includes(String(t.CREUSR)) &&
         looseText(t.TITLE) === looseText(titre) &&
         new Date(t.CREDAT).getTime() >= recentLimit,
     );
@@ -733,17 +859,31 @@ const creerTicket = {
       };
     }
 
-    const body = v.ticketCreateSchema.parse({
-      TITLE: titre,
-      DESCR: description,
-      SRVID: srv.SRVID,
-      PRIID: pri?.PRIID ?? null,
-      STSID: newStatus?.STSID ?? null,
-    });
+    const body = v.ticketCreateSchema.parse(
+      compact({
+        TITLE: titre,
+        DESCR: description,
+        SRVID: srv.SRVID,
+        PRIID: pri?.PRIID,
+        STSID: newStatus?.STSID,
+        USRID: requester?.USRID,
+        // Comme le formulaire : assigné au premier membre du service.
+        ASGUSR: srv.MEMBERS?.[0]?.USRID,
+        CCUSRIDS: ccPeople.map((p) => p.USRID),
+        PRJIDS: projects.map((p) => p.PRJID),
+        SRVIDS: extraServices.map((s) => s.SRVID),
+      }),
+    );
     const created = await createTicketAs(body, user.USRID);
     invalidateTickets(user);
 
-    addAction({ type: "OPEN_TICKET", TCKCOD: created.TCKCOD, CLOSED: false });
+    // Ticket créé pour quelqu'un d'autre : l'utilisateur peut ne pas y avoir
+    // accès (ni demandeur, ni membre du service, ni en copie) ; on ne
+    // l'ouvre que s'il le voit.
+    const visible = !requester || (await loadTicket(created.TCKCOD, user));
+    if (visible) {
+      addAction({ type: "OPEN_TICKET", TCKCOD: created.TCKCOD, CLOSED: false });
+    }
 
     return {
       cree: true,
@@ -751,8 +891,7 @@ const creerTicket = {
       titre: created.TITLE,
       service: created.SRV?.NAME ?? srv.NAME,
       statut: created.STS?.NAME,
-      message:
-        "Le ticket est créé et s'ouvre à l'écran ; les membres du service sont prévenus par email. Réponds en une phrase courte qui le dit, avec ce numéro, sans rien ajouter.",
+      message: `Le ticket est créé${visible ? " et s'ouvre à l'écran" : ""} ; les membres du service sont prévenus par email. Réponds en une phrase courte qui le dit, avec ce numéro, sans rien ajouter.`,
     };
   },
 };

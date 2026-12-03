@@ -1902,11 +1902,18 @@ export async function getTodos(req) {
 }
 
 export async function createTodo(req) {
-  const USRID = req?.payload?.data?.id;
   const body = v.todoCreateSchema.parse(
     (await requestUtils.getRequestParams(req)).params,
   );
+  return createTodoAs(body, req?.payload?.data?.id);
+}
 
+/**
+ * Création d'une tâche déjà validée (todoCreateSchema) par `USRID` (JWT) :
+ * enregistrement et temps réel. Partagé par la route POST /todo et
+ * l'assistant IA (modules/ticketing/assistant/editTools.js).
+ */
+export async function createTodoAs(body, USRID) {
   const { TDOID } = await services.createTodo({ USRID, ...body });
   if (!TDOID) throw new Error("DB_QUERY_ERROR");
 
@@ -1927,11 +1934,17 @@ export async function createTodo(req) {
 }
 
 export async function updateTodo(req) {
-  const USRID = req?.payload?.data?.id;
   const body = v.todoUpdateSchema.parse(
     (await requestUtils.getRequestParams(req)).params,
   );
+  return updateTodoAs(body, req?.payload?.data?.id);
+}
 
+/**
+ * Modification d'une tâche déjà validée (todoUpdateSchema) par `USRID`
+ * (JWT). Partagé par la route PUT /todo et l'assistant IA.
+ */
+export async function updateTodoAs(body, USRID) {
   await services.updateTodo({ USRID, ...body });
   const rawTodo = await services.getTodo(USRID, body.TDOID);
   const updatedTodo = utils.formatTodo(rawTodo);
