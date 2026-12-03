@@ -12,6 +12,12 @@ const IS_PROD = process.env.NODE_ENV === "production";
 // core/utils/scheduler.utils.js et partagé par tous les modules).
 if (IS_PROD) scheduleDailyTask(controllers.dailyRelaunch, 10, 0);
 
+// Purge quotidienne de l'historique de l'assistant IA (conversations
+// inactives depuis plus de AI_HISTORY_RETENTION_DAYS jours, cf.
+// core/config/aiHistory.config.js). Les lectures ignorent déjà les
+// conversations expirées : la purge ne fait que libérer la place.
+scheduleDailyTask(controllers.purgeAssistantHistory, 3, 50);
+
 /* ─────────────────────────────────────────────
    DEV — Test des templates d'email (envoie un exemplaire de chaque
    variante à BASE_RECIPIENT_EMAIL, cf. controllers.testFsaMailTemplates).
@@ -472,6 +478,68 @@ router.delete(
   async (req, res, next) => {
     try {
       res.json(await controllers.deleteGestionnaire(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/* ─────────────────────────────────────────────
+   Assistant IA Unisson — relais vers l'IA interne (cf.
+   core/services/ai.service.js). Si le client abandonne (bouton « Stop »,
+   chat fermé), on annule aussi l'appel au modèle.
+───────────────────────────────────────────── */
+router.post(
+  "/assistant/chat",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    const controller = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    try {
+      res.json(await controllers.postAssistantChat(req, controller.signal));
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      next(err);
+    }
+  },
+);
+
+/* ─────────────────────────────────────────────
+   Assistant IA Unisson — historique des conversations de l'utilisateur
+   (adaptateur `history` d'AiChat, cf. FsaAssistant.tsx).
+───────────────────────────────────────────── */
+router.get(
+  "/assistant/conversations",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.getAssistantConversations(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
+  "/assistant/conversations/:id",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.getAssistantConversation(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.delete(
+  "/assistant/conversations/:id",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.deleteAssistantConversation(req));
     } catch (err) {
       next(err);
     }

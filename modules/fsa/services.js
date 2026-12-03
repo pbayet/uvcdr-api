@@ -10,7 +10,7 @@ function toSqlDate(value) {
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   FSA — Services (Fiches Suivi Affaires)
+   FSA — Services (Fiche de Suivi d'Articles)
 
    REFONTE BDD (FSA_BIS) — ce fichier remplace les appels à
    usp_GetFolders_JSON / usp_GetFoldersList_JSON / vw_FsaGests /
@@ -684,6 +684,81 @@ export async function getMyFsas(NUMGES, type = "default", filters = {}) {
       DELETED_VAL: { type: sql.Bit, value: filter.DELETED_VAL },
       NUMGES_VAL: { type: sql.VarChar(15), value: NUMGES },
       USRID_VAL: { type: sql.Int, value: null },
+      ...folderListInputs(filters),
+    },
+  });
+
+  return toFolderListResult(result);
+}
+
+/**
+ * Liste des dossiers pour l'assistant IA (modules/fsa/assistant/tools.js),
+ * même requête que getFsas, avec deux restrictions écrites en SQL fixe
+ * (seules les valeurs sont paramétrées) :
+ *
+ * - Brouillons : visibles seulement par leur créateur (GESUSRID), par les
+ *   postes gestionnaire/demandeur de l'utilisateur, ou si `seeAllDrafts`
+ *   (DEV / SUPERADMIN) — règle du mode opératoire, plus stricte que la liste
+ *   actuelle de l'appli : l'assistant ne doit jamais en montrer plus.
+ * - `pendingService` : dossiers dont ce service (SERVGES) doit rendre un avis
+ *   (#MSV, conditions de validation) et dont le dernier événement du service
+ *   n'est ni VAL ni REF — même règle que vw_FsaCurrentStatus (une VAP, un
+ *   avis supprimé ou aucun avis laissent le service en attente).
+ *
+ * @param {number|null} USRID
+ * @param {"default"|"archive"|"delete"|"all"} type
+ * @param {object} filters - cf. folderListInputs
+ * @param {object} scope
+ * @param {string[]} scope.postes - postes (NUMGES) de l'utilisateur
+ * @param {boolean} scope.seeAllDrafts
+ * @param {string|null} [scope.pendingService]
+ */
+export async function getAssistantFsas(
+  USRID,
+  type = "default",
+  filters = {},
+  { postes = [], seeAllDrafts = false, pendingService = null } = {},
+) {
+  const filter = getTypeFilter(type);
+
+  const draftWhere = `
+        cs.CODETA <> 'BRO'
+        OR @SEEALLDRAFTS_VAL = 1
+        OR e.GESUSRID = @USRID_VAL
+        OR e.NUMGES IN (SELECT value FROM OPENJSON(@POSTES_VAL))
+        OR e.NUMDEM IN (SELECT value FROM OPENJSON(@POSTES_VAL))`;
+
+  const pendingWhere = `
+        EXISTS (SELECT 1 FROM #MSV m WHERE m.NUMDOS = e.NUMDOS AND m.SERVGES = @PENDSRV_VAL)
+        AND NOT EXISTS (
+            SELECT 1
+            FROM (
+                SELECT TOP 1 v.VALTYPCOD
+                FROM dbo.FSAVALID v
+                INNER JOIN dbo.FSAGES g ON g.NUMGES = v.NUMGES
+                WHERE v.NUMDOS = e.NUMDOS AND g.SERVGES = @PENDSRV_VAL
+                ORDER BY v.CREDAT DESC, v.VALIDID DESC
+            ) l
+            WHERE l.VALTYPCOD IN ('VAL', 'REF'))`;
+
+  const extraWhere = pendingService
+    ? `(${draftWhere}) AND (${pendingWhere})`
+    : draftWhere;
+
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: buildFolderListQuery(extraWhere),
+    inputs: {
+      CODETA_VAL: { type: sql.VarChar(15), value: filter.CODETA_VAL },
+      INVERT_CODETA_VAL: { type: sql.Bit, value: filter.INVERT_CODETA_VAL },
+      DELETED_VAL: { type: sql.Bit, value: filter.DELETED_VAL },
+      USRID_VAL: { type: sql.Int, value: USRID ?? null },
+      SEEALLDRAFTS_VAL: { type: sql.Bit, value: seeAllDrafts ? 1 : 0 },
+      POSTES_VAL: {
+        type: sql.NVarChar(sql.MAX),
+        value: JSON.stringify(postes.filter(Boolean)),
+      },
+      PENDSRV_VAL: { type: sql.VarChar(50), value: pendingService ?? null },
       ...folderListInputs(filters),
     },
   });

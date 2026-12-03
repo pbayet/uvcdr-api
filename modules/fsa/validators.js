@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * Schémas zod pour le module fsa (Fiches Suivi Affaires — dossiers commerciaux,
+ * Schémas zod pour le module fsa (Fiche de Suivi d'Articles — dossiers,
  * gestionnaires, validations). V1.0.0 ne validait quasiment aucune entrée
  * (les params étaient déstructurés puis passés tels quels aux requêtes SQL/
  * procédures stockées), cf. audit dette technique 4.4 — déjà corrigé de la
@@ -428,4 +428,73 @@ export const settingsPatchSchema = z
 export const fsaDeleteSchema = z.object({
   NUMDOS: z.string().trim().min(1, "NUMDOS est obligatoire."),
   DELETED: z.coerce.boolean().optional().default(true),
+});
+
+/* ─────────────────────────────────────────────
+   Assistant IA (POST /fsa/assistant/chat)
+   Envoyé par le chat Unisson du front (FsaAssistant.tsx) : le message, la
+   conversation précédente, l'identifiant de la conversation (UUID généré
+   par le chat, clé de l'historique) et les consignes de format des
+   réponses (@uvcdr/unisson). On borne le nombre de messages et leur
+   taille pour ne pas relayer n'importe quoi au modèle.
+───────────────────────────────────────────── */
+export const ASSISTANT_MESSAGE_MAX = 8000;
+export const ASSISTANT_HISTORY_MAX = 40;
+export const ASSISTANT_INSTRUCTIONS_MAX = 4000;
+
+/** Identifiant d'une conversation (UUID, cf. crypto.randomUUID du chat). */
+export const assistantConversationIdSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    "Identifiant de conversation invalide (UUID attendu).",
+  )
+  .transform((value) => value.toLowerCase());
+
+export const assistantChatSchema = z.object({
+  conversationId: assistantConversationIdSchema,
+  message: z
+    .string()
+    .trim()
+    .min(1, "Le message est vide.")
+    .max(ASSISTANT_MESSAGE_MAX, `Le message dépasse ${ASSISTANT_MESSAGE_MAX} caractères.`),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        content: z.string().trim().min(1).max(ASSISTANT_MESSAGE_MAX),
+      }),
+    )
+    .max(ASSISTANT_HISTORY_MAX)
+    .nullish()
+    .transform((value) => value ?? []),
+  // Consignes de format (AI_CHAT_RESPONSE_FORMAT) : ajoutées au message
+  // system, après le prompt métier.
+  instructions: z
+    .string()
+    .trim()
+    .max(ASSISTANT_INSTRUCTIONS_MAX)
+    .nullish()
+    .transform((value) => value || ""),
+  // Page ouverte côté front : seul le numéro du dossier est accepté, le
+  // dossier est ensuite rechargé côté serveur avec les droits de
+  // l'utilisateur (cf. modules/fsa/assistant/index.js).
+  pageContext: z
+    .object({
+      ficheId: z
+        .string()
+        .trim()
+        .max(50)
+        .regex(/^[A-Za-z0-9/_-]+$/, "Numéro de dossier invalide.")
+        .nullish()
+        .transform((value) => value || undefined),
+    })
+    .nullish()
+    .transform((value) => value ?? {}),
+});
+
+/** GET / DELETE /fsa/assistant/conversations/:id */
+export const assistantConversationParamsSchema = z.object({
+  id: assistantConversationIdSchema,
 });

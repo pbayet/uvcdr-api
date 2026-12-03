@@ -3,6 +3,9 @@ import * as utils from "./utils.js";
 import * as requestUtils from "../../core/utils/request.utils.js";
 import * as v from "./validators.js";
 import { getLinkTitle } from "./linkTitle.js";
+import { runAssistant } from "../../core/services/ai.agent.js";
+import { fsaAssistant, buildFsaUser } from "./assistant/index.js";
+import { fsaHistory, getHistoryOwner } from "./assistant/history.js";
 import * as usersmanagerService from "../usersmanager/services.js";
 import * as usersmanagerUtils from "../usersmanager/utils.js";
 import * as dwhbiService from "../dwhbi/services.js";
@@ -22,7 +25,7 @@ import { debounceCollect } from "../../core/utils/debounce.utils.js";
 import { broadcastToAll } from "../../config/websocket/wsManager.js";
 
 /* ─────────────────────────────────────────────
-   FSA — Controllers (Fiches Suivi Affaires)
+   FSA — Controllers (Fiche de Suivi d'Articles)
    Responsabilité : valider les paramètres (zod), appeler le service,
    formater la réponse, notifier par mail.
 
@@ -1859,4 +1862,111 @@ export async function deleteGestionnaire(req) {
 
   await services.deleteGestionnaire(NUMGES);
   return true;
+}
+
+/* ─────────────────────────────────────────────
+   Assistant IA Unisson (POST /fsa/assistant/chat)
+   Boucle générique core/services/ai.agent.js + module FSA
+   (modules/fsa/assistant/) : le modèle lit les dossiers via des outils en
+   lecture seule, avec les droits de l'utilisateur du JWT. Réservé aux DEV
+   tant que l'assistant est en test, comme côté front (FsaAssistant.tsx),
+   et aux jetons émis pour l'application FSA (authVerifyMiddleware ne
+   contrôle pas l'application).
+
+   Chaque échange réussi est enregistré dans l'historique
+   (modules/fsa/assistant/history.js), sous `conversationId`, pour
+   l'utilisateur du JWT.
+───────────────────────────────────────────── */
+const ASSISTANT_PERMS = ["DEV"];
+const ASSISTANT_APPCODE = "FSA";
+
+function assertAssistantAccess(req) {
+  const permission = String(req?.payload?.permission ?? "").toUpperCase();
+  if (
+    !ASSISTANT_PERMS.includes(permission) ||
+    req?.payload?.application !== ASSISTANT_APPCODE
+  )
+    throw new Error("ACCESS_DENIED_WO_LOGOUT");
+}
+
+export async function postAssistantChat(req, signal) {
+  assertAssistantAccess(req);
+
+  const { conversationId, message, history, instructions, pageContext } =
+    v.assistantChatSchema.parse(
+      (await requestUtils.getRequestParams(req)).params,
+    );
+  const askedAt = new Date();
+
+  const { content, actions } = await runAssistant({
+    module: fsaAssistant,
+    user: buildFsaUser(req.payload),
+    messages: [...history, { role: "user", content: message }],
+    pageContext,
+    instructions,
+    signal,
+  });
+
+  // Historique : un échec d'enregistrement est journalisé sans faire
+  // perdre la réponse à l'utilisateur.
+  const USRID = getHistoryOwner(req.payload);
+  if (USRID && !signal?.aborted) {
+    try {
+      await fsaHistory.saveExchange({
+        conversationId,
+        USRID,
+        question: message,
+        reply: content,
+        askedAt,
+      });
+    } catch (err) {
+      logger.error(
+        `[AI][fsa] Échange non enregistré dans l'historique (${conversationId}) : ${err?.message ?? err}`,
+      );
+    }
+  }
+
+  // ACTIONS : actions d'interface vérifiées par les outils (ex.
+  // { type: "OPEN_FOLDER", NUMDOS, TAB }), exécutées par FsaAssistant.tsx.
+  return { REPLY: content, ACTIONS: actions };
+}
+
+/* ─────────────────────────────────────────────
+   Historique de l'assistant (GET / DELETE /fsa/assistant/conversations)
+   Format attendu par l'adaptateur `history` d'AiChat (@uvcdr/unisson).
+   Pendant une simulation d'utilisateur, l'historique est désactivé : liste
+   vide, conversation introuvable (cf. getHistoryOwner).
+───────────────────────────────────────────── */
+async function getConversationParams(req) {
+  return v.assistantConversationParamsSchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
+  );
+}
+
+export async function getAssistantConversations(req) {
+  assertAssistantAccess(req);
+  const USRID = getHistoryOwner(req.payload);
+  if (!USRID) return [];
+  return fsaHistory.listConversations(USRID);
+}
+
+export async function getAssistantConversation(req) {
+  assertAssistantAccess(req);
+  const { id } = await getConversationParams(req);
+  const USRID = getHistoryOwner(req.payload);
+  if (!USRID) throw new Error("AI_CONVERSATION_NOT_FOUND");
+  return fsaHistory.getConversation(USRID, id);
+}
+
+export async function deleteAssistantConversation(req) {
+  assertAssistantAccess(req);
+  const { id } = await getConversationParams(req);
+  const USRID = getHistoryOwner(req.payload);
+  if (!USRID) throw new Error("AI_CONVERSATION_NOT_FOUND");
+  return fsaHistory.deleteConversation(USRID, id);
+}
+
+/** Purge quotidienne des conversations expirées (planifiée par routes.js). */
+export async function purgeAssistantHistory() {
+  return fsaHistory.purgeExpired();
 }

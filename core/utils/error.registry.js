@@ -11,7 +11,7 @@
  *
  * Familles : 1100 auth/utilisateur, 1200 LDAP, 1300 base de données,
  * 1400 Outlook/Calendrier (Microsoft Graph), 1500 mailing/relances,
- * 1600 FAQ, 1700 VINIDOC, 9999 fallback.
+ * 1600 FAQ, 1700 VINIDOC, 1800 DCKMNG, 1900 assistant IA, 9999 fallback.
  */
 export const ERROR_REGISTRY = {
   ACCESS_DENIED: {
@@ -862,6 +862,36 @@ export const ERROR_REGISTRY = {
       fr: "Le nombre maximal de connexions en direct est atteint. Réessayez plus tard.",
     },
     HTTP_RESPONSE_CODE: 503,
+  },
+
+  AI_NOT_CONFIGURED: {
+    CODE: 1901,
+    MESSAGE: { en: "Assistant unavailable", fr: "Assistant indisponible" },
+    DESCRIPTION: {
+      en: "The AI assistant is not configured on this server.",
+      fr: "L'assistant IA n'est pas configuré sur ce serveur.",
+    },
+    HTTP_RESPONSE_CODE: 503,
+  },
+
+  AI_UNAVAILABLE: {
+    CODE: 1902,
+    MESSAGE: { en: "Assistant unavailable", fr: "Assistant indisponible" },
+    DESCRIPTION: {
+      en: "The AI server did not respond. Please try again in a moment.",
+      fr: "Le serveur IA n'a pas répondu. Réessayez dans un instant.",
+    },
+    HTTP_RESPONSE_CODE: 502,
+  },
+
+  AI_CONVERSATION_NOT_FOUND: {
+    CODE: 1903,
+    MESSAGE: { en: "Conversation not found", fr: "Conversation introuvable" },
+    DESCRIPTION: {
+      en: "This conversation does not exist or has expired.",
+      fr: "Cette conversation est introuvable ou a expiré.",
+    },
+    HTTP_RESPONSE_CODE: 404,
   },
 
   INTERNAL_ERROR: {
