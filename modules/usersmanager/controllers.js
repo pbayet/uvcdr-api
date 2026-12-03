@@ -4,6 +4,7 @@ import * as requestUtils from "../../core/utils/request.utils.js";
 import * as functionsUtils from "../../core/utils/functions.utils.js";
 import * as filesServices from "../files/services.js";
 import * as v from "./validators.js";
+import * as assistant from "./assistant.js";
 import { utcToParisIso } from "../../core/utils/dates.utils.js";
 import { logger } from "../../config/logger.config.js";
 import { broadcastToAll } from "../../config/websocket/wsManager.js";
@@ -809,4 +810,34 @@ export async function setTheme(req) {
   if (!done) throw new Error("DATA_NOT_FOUND");
 
   return getThemes(req);
+}
+
+/* ─────────────────────────────────────────────
+   UNISSON (assistant IA) — conversations d'un utilisateur
+   Lecture seule, réservée aux gestionnaires (DEV, SUPERADMIN, ADMIN).
+───────────────────────────────────────────── */
+
+/** GET /user/assistant/conversations?USRID[&SEARCH][&APPCOD] */
+export async function getUserAssistantConversations(req) {
+  assertManager(req);
+
+  const { USRID, SEARCH, APPCOD } = v.userConversationsQuerySchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
+  );
+
+  return assistant.listUserConversations(USRID, {
+    search: SEARCH || undefined,
+    appcode: APPCOD || undefined,
+  });
+}
+
+/** GET /user/assistant/conversation?USRID&CONVID */
+export async function getUserAssistantConversation(req) {
+  assertManager(req);
+
+  const { USRID, CONVID } = v.userConversationQuerySchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
+  );
+
+  return assistant.getUserConversation(USRID, CONVID);
 }

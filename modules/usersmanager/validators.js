@@ -290,3 +290,16 @@ export const setThemeSchema = z
     message: "THEME est obligatoire pour le thème par défaut.",
     path: ["THEME"],
   });
+
+/** GET /user/assistant/conversations — onglet « Unisson » de la fiche. */
+export const userConversationsQuerySchema = z.object({
+  USRID: z.coerce.number().int("USRID est obligatoire.").positive(),
+  SEARCH: z.string().trim().max(200).optional(),
+  APPCOD: z.string().trim().max(20).optional(),
+});
+
+/** GET /user/assistant/conversation — messages d'une conversation. */
+export const userConversationQuerySchema = z.object({
+  USRID: z.coerce.number().int("USRID est obligatoire.").positive(),
+  CONVID: z.string().trim().uuid("CONVID invalide."),
+});

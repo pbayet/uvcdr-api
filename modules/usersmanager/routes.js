@@ -158,6 +158,33 @@ router.get(
 );
 
 /* ─────────────────────────────────────────────
+   UNISSON — conversations d'un utilisateur (DEV, SUPERADMIN, ADMIN)
+───────────────────────────────────────────── */
+router.get(
+  "/user/assistant/conversations",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.getUserAssistantConversations(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
+  "/user/assistant/conversation",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.getUserAssistantConversation(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/* ─────────────────────────────────────────────
    PERMISSIONS
 ───────────────────────────────────────────── */
 router.get(
