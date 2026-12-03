@@ -1,0 +1,259 @@
+import { describe, it, expect, vi } from "vitest";
+
+// Garde-fou des réponses de l'assistant Ticketing : cas réels observés avec
+// le modèle (création / déplacement annoncés sans appel d'outil).
+
+vi.mock("../../../../modules/ticketing/services.js", () => ({}));
+vi.mock("../../../../modules/ticketing/controllers.js", () => ({}));
+
+const { reviewTicketingReply } = await import(
+  "../../../../modules/ticketing/assistant/guard.js"
+);
+
+const recap =
+  "Voici le récapitulatif du ticket que je vais créer :\n**Titre** : [TEST] Écran noir\n**Service** : Développement\nEst-ce correct ? Réponds simplement « oui ».";
+
+describe("assistant ticketing :: reviewTicketingReply", () => {
+  it("création inventée (aucun appel) → relance puis réponse honnête", () => {
+    const review = reviewTicketingReply({
+      content: "Le ticket a été créé avec succès. Son numéro est **DEV/2026/0001**.",
+      executed: [],
+      messages: [{ role: "assistant", content: recap }, { role: "user", content: "oui" }],
+    });
+    expect(review.retry).toMatch(/creer_ticket/);
+    expect(review.fallback).toMatch(/n'ai pas créé/);
+  });
+
+  it("« en cours de création » sans création → relance", () => {
+    expect(
+      reviewTicketingReply({
+        content: "Le ticket est en cours de création. Un instant, s'il te plaît.",
+        executed: [],
+      })?.retry,
+    ).toBeTruthy();
+  });
+
+  it("« oui » au récapitulatif resté sans appel → relance", () => {
+    const review = reviewTicketingReply({
+      content: "Parfait, c'est noté !",
+      executed: [],
+      messages: [{ role: "assistant", content: recap }, { role: "user", content: "oui" }],
+    });
+    expect(review.retry).toMatch(/confirmer|confirmé/);
+  });
+
+  it("récapitulatif écrit à la main → relance vers l'outil", () => {
+    expect(reviewTicketingReply({ content: recap, executed: [] })?.retry).toMatch(
+      /creer_ticket/,
+    );
+  });
+
+  it("création réelle → réponse acceptée", () => {
+    expect(
+      reviewTicketingReply({
+        content: "Le ticket **TCK/261203/00002** a été créé et s'ouvre à l'écran.",
+        executed: [{ name: "creer_ticket", result: { cree: true } }],
+      }),
+    ).toBeNull();
+  });
+
+  it("récapitulatif de l'outil → réponse acceptée", () => {
+    expect(
+      reviewTicketingReply({
+        content: "Je vais créer ce ticket :\n- Titre : « X »\n- Service : Dev\n\nJe le crée ? Réponds « oui ».",
+        executed: [{ name: "creer_ticket", result: { cree: false, a_confirmer: true } }],
+      }),
+    ).toBeNull();
+  });
+
+  it("déplacement annoncé sans appel → relance puis réponse honnête", () => {
+    const review = reviewTicketingReply({
+      content: "Le ticket **INF/000102/00002** est maintenant passé en attente.",
+      executed: [],
+    });
+    expect(review.retry).toMatch(/deplacer_ticket/);
+    expect(review.fallback).toMatch(/pas changé le statut/);
+  });
+
+  it("déplacement réel, refus ou simple proposition → réponse acceptée", () => {
+    expect(
+      reviewTicketingReply({
+        content: "Le ticket est passé de Résolu à Clôturé.",
+        executed: [{ name: "deplacer_ticket", result: { deplace: true } }],
+      }),
+    ).toBeNull();
+    expect(
+      reviewTicketingReply({
+        content: "Je ne peux pas déplacer ce ticket : tu n'es pas membre du service.",
+        executed: [],
+      }),
+    ).toBeNull();
+    expect(
+      reviewTicketingReply({
+        content: "Oui, tu peux passer ce ticket en Résolu. Veux-tu que je le fasse ? Réponds oui.",
+        executed: [],
+      }),
+    ).toBeNull();
+  });
+
+  it("demande de déplacement explicite sans appel → le serveur appelle deplacer_ticket", () => {
+    const cases = [
+      ["Mets le ticket INF/000102/00002 en attente", { numero: "INF/000102/00002", statut: "En attente" }],
+      ["Le problème est réglé, tu peux clôturer le ticket MNT/000104/00004", { numero: "MNT/000104/00004", statut: "Clôturé" }],
+      ["Passe TCK/261203/00002 en cours", { numero: "TCK/261203/00002", statut: "En cours" }],
+    ];
+    for (const [ask, args] of cases) {
+      expect(
+        reviewTicketingReply({
+          content: "Je ne connais pas ce numéro, peux-tu me le redonner ?",
+          executed: [],
+          messages: [{ role: "user", content: ask }],
+        })?.call,
+      ).toEqual({ name: "deplacer_ticket", args });
+    }
+  });
+
+  it("demande de déplacement sans numéro → relance du modèle", () => {
+    expect(
+      reviewTicketingReply({
+        content: "Lequel ?",
+        executed: [],
+        messages: [{ role: "user", content: "Passe ce ticket en cours" }],
+      })?.retry,
+    ).toMatch(/deplacer_ticket/);
+  });
+
+  it("une question n'est pas une demande de déplacement", () => {
+    expect(
+      reviewTicketingReply({
+        content: "Oui, tu en as le droit.",
+        executed: [{ name: "lire_ticket", result: {} }],
+        messages: [{ role: "user", content: "Est-ce que je pourrais passer ce ticket en résolu ?" }],
+      }),
+    ).toBeNull();
+  });
+
+  it("commentaire de mise en attente donné sans appel → le serveur appelle deplacer_ticket", () => {
+    const messages = [
+      { role: "user", content: "Mets le ticket INF/000102/00002 en attente" },
+      { role: "assistant", content: "Pour mettre le ticket en attente, il faut un commentaire. Lequel ?" },
+      { role: "user", content: "On attend le numéro de série" },
+    ];
+    expect(
+      reviewTicketingReply({ content: "Voici le commentaire.", executed: [], messages })?.call,
+    ).toEqual({
+      name: "deplacer_ticket",
+      args: { numero: "INF/000102/00002", statut: "En attente", commentaire: "On attend le numéro de série" },
+    });
+    // Refus de l'utilisateur : rien n'est forcé
+    expect(
+      reviewTicketingReply({
+        content: "D'accord.",
+        executed: [],
+        messages: [...messages.slice(0, 2), { role: "user", content: "Non laisse tomber" }],
+      })?.call,
+    ).toBeUndefined();
+  });
+
+  it("« oui » au récapitulatif de l'outil → le serveur appelle creer_ticket avec ses valeurs", () => {
+    const toolRecap =
+      "Je vais créer ce ticket :\n- **Titre** : « Écran noir au démarrage »\n- **Service** : Informatique\n- **Description** : L’écran reste noir.\n\nJe le crée ? Réponds **« oui »** pour confirmer.";
+    const review = reviewTicketingReply({
+      content: "Parfait !",
+      executed: [],
+      messages: [{ role: "assistant", content: toolRecap }, { role: "user", content: "oui" }],
+    });
+    expect(review.call).toEqual({
+      name: "creer_ticket",
+      args: { titre: "Écran noir au démarrage", service: "Informatique", description: "L’écran reste noir." },
+    });
+    expect(review.fallback).toMatch(/n'ai pas créé/);
+  });
+
+  it("demande de création sans appel → relance, sauf question du modèle", () => {
+    const messages = [{ role: "user", content: "Crée un ticket pour le service Informatique : l'écran reste noir." }];
+    expect(
+      reviewTicketingReply({ content: "*(Si tu veux modifier le titre, dis-le-moi !)*", executed: [], messages })?.retry,
+    ).toMatch(/creer_ticket/);
+    expect(
+      reviewTicketingReply({
+        content: "À quel service veux-tu adresser ce ticket ?",
+        executed: [],
+        messages: [{ role: "user", content: "Crée-moi un ticket, la machine à café est en panne" }],
+      }),
+    ).toBeNull();
+  });
+
+  it("récapitulatif renvoyé par l'outil → affiché tel quel", () => {
+    expect(
+      reviewTicketingReply({
+        content: "*(Si tu veux modifier un élément, dis-le-moi.)*",
+        executed: [{ name: "creer_ticket", result: { cree: false, a_confirmer: true, texte_a_afficher: "RECAP" } }],
+      }),
+    ).toEqual({ replace: "RECAP" });
+  });
+
+  it("« il faut préciser ce qui est attendu » puis réponse → mise en attente forcée", () => {
+    expect(
+      reviewTicketingReply({
+        content: "Je vais utiliser le commentaire suivant :",
+        executed: [{ name: "lire_ticket", result: {} }],
+        messages: [
+          { role: "user", content: "Mets le ticket INF/000102/00002 en attente" },
+          { role: "assistant", content: "Pour mettre le ticket **INF/000102/00002** en attente, il faut préciser ce qui est attendu." },
+          { role: "user", content: "On attend que Luc envoie son numéro de série" },
+        ],
+      })?.call?.args,
+    ).toEqual({ numero: "INF/000102/00002", statut: "En attente", commentaire: "On attend que Luc envoie son numéro de série" });
+  });
+
+  it("« passe ce ticket en cours » avec un ticket ouvert → le serveur appelle deplacer_ticket", () => {
+    const review = (ask) =>
+      reviewTicketingReply({
+        content: "(Tu peux aussi choisir un autre statut.)",
+        executed: [],
+        messages: [{ role: "user", content: ask }],
+        pageContext: { ticketCode: "TCK/261203/00002" },
+      });
+    expect(review("Passe ce ticket en cours").call).toEqual({
+      name: "deplacer_ticket",
+      args: { numero: "TCK/261203/00002", statut: "En cours" },
+    });
+    expect(review("Mets-le en attente").call?.args?.numero).toBe("TCK/261203/00002");
+    // Position dans une liste ou description : pas le ticket ouvert
+    expect(review("Passe le deuxième ticket en cours").call).toBeUndefined();
+    expect(review("Passe le ticket de Marie en cours").call).toBeUndefined();
+  });
+
+  it("déplacement fait mais réponse hors sujet → phrase factuelle", () => {
+    expect(
+      reviewTicketingReply({
+        content: "(Tu peux aussi choisir un autre statut : En attente, Résolu.)",
+        executed: [
+          { name: "deplacer_ticket", result: { deplace: true, numero: "TCK/261203/00002", ancien_statut: "Nouveau", nouveau_statut: "En cours" } },
+        ],
+      })?.replace,
+    ).toBe("Le ticket **TCK/261203/00002** est passé de « Nouveau » à « En cours ».");
+    expect(
+      reviewTicketingReply({
+        content: "Le ticket est passé de Nouveau à **En cours**.",
+        executed: [
+          { name: "deplacer_ticket", result: { deplace: true, numero: "X/1234/001", ancien_statut: "Nouveau", nouveau_statut: "En cours" } },
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it("« mets-le en attente » sans ticket ouvert → dernier ticket cité", () => {
+    expect(
+      reviewTicketingReply({
+        content: "Lequel ?",
+        executed: [],
+        messages: [
+          { role: "assistant", content: "Ticket **TCK/261203/00002** : passé de Nouveau à En cours." },
+          { role: "user", content: "Mets-le en attente" },
+        ],
+      })?.call,
+    ).toEqual({ name: "deplacer_ticket", args: { numero: "TCK/261203/00002", statut: "En attente" } });
+  });
+});

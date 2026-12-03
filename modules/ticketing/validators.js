@@ -377,3 +377,70 @@ export const userSettingsSchema = z
     (data) => Object.keys(data).length > 0,
     "Aucune préférence à mettre à jour.",
   );
+
+/* ─────────────────────────────────────────────
+   Assistant IA (POST /ticketing/assistant/chat)
+   Même contrat que l'assistant FSA (modules/fsa/validators.js) : message,
+   conversation précédente, identifiant de conversation (UUID généré par le
+   chat, clé de l'historique) et consignes de format (@uvcdr/unisson). Seul
+   le numéro du ticket ouvert est accepté comme contexte de page : le
+   ticket est rechargé côté serveur avec les droits de l'utilisateur.
+───────────────────────────────────────────── */
+export const ASSISTANT_MESSAGE_MAX = 8000;
+export const ASSISTANT_HISTORY_MAX = 40;
+export const ASSISTANT_INSTRUCTIONS_MAX = 4000;
+
+/** Identifiant d'une conversation (UUID, cf. crypto.randomUUID du chat). */
+export const assistantConversationIdSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    "Identifiant de conversation invalide (UUID attendu).",
+  )
+  .transform((value) => value.toLowerCase());
+
+export const assistantChatSchema = z.object({
+  conversationId: assistantConversationIdSchema,
+  message: z
+    .string()
+    .trim()
+    .min(1, "Le message est vide.")
+    .max(
+      ASSISTANT_MESSAGE_MAX,
+      `Le message dépasse ${ASSISTANT_MESSAGE_MAX} caractères.`,
+    ),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        content: z.string().trim().min(1).max(ASSISTANT_MESSAGE_MAX),
+      }),
+    )
+    .max(ASSISTANT_HISTORY_MAX)
+    .nullish()
+    .transform((value) => value ?? []),
+  instructions: z
+    .string()
+    .trim()
+    .max(ASSISTANT_INSTRUCTIONS_MAX)
+    .nullish()
+    .transform((value) => value || ""),
+  pageContext: z
+    .object({
+      ticketCode: z
+        .string()
+        .trim()
+        .max(30)
+        .regex(/^[A-Za-z0-9/_-]+$/, "Numéro de ticket invalide.")
+        .nullish()
+        .transform((value) => value || undefined),
+    })
+    .nullish()
+    .transform((value) => value ?? {}),
+});
+
+/** GET / DELETE /ticketing/assistant/conversations/:id */
+export const assistantConversationParamsSchema = z.object({
+  id: assistantConversationIdSchema,
+});

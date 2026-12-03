@@ -888,8 +888,17 @@ export async function createTicket(req) {
   const body = v.ticketCreateSchema.parse(
     (await requestUtils.getRequestParams(req)).params,
   );
+  return createTicketAs(body, req?.payload?.data?.id);
+}
 
-  const USRID = body?.USRID ?? req?.payload?.data?.id;
+/**
+ * Création d'un ticket déjà validé (ticketCreateSchema) pour l'utilisateur
+ * `actorUsrId` (JWT) : enregistrement, CC / projets / services
+ * supplémentaires, temps réel et email. Partagé par la route POST / et
+ * l'assistant IA (modules/ticketing/assistant/tools.js).
+ */
+export async function createTicketAs(body, actorUsrId) {
+  const USRID = body?.USRID ?? actorUsrId;
 
   const newTicketCode = await services.createTicket({
     ...body,
@@ -952,8 +961,17 @@ export async function updateTicket(req) {
   const body = v.ticketUpdateSchema.parse(
     (await requestUtils.getRequestParams(req)).params,
   );
+  return updateTicketAs(body, req?.payload?.data?.id);
+}
 
-  const BASE_USRID = req?.payload?.data?.id;
+/**
+ * Modification d'un ticket déjà validée (ticketUpdateSchema) par
+ * l'utilisateur `BASE_USRID` (JWT) : contrôles d'accès, journal des
+ * changements, fusion, temps réel et email différé. Partagé par la route
+ * PUT / et l'assistant IA (changement de statut, cf.
+ * modules/ticketing/assistant/tools.js).
+ */
+export async function updateTicketAs(body, BASE_USRID) {
 
   const rowBaseTicket = await services.getTicket(BASE_USRID, body.TCKNUM);
   const baseTicket = utils.formatTicket(rowBaseTicket); // lève 404 si absent/inaccessible

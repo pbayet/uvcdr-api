@@ -17,6 +17,22 @@ import { chatCompletion } from "./ai.service.js";
      données, avec les droits de `user` (jamais de SQL fourni par le
      modèle) ; `messages` = conversation reçue du front (texte seul) ;
    - canUse(user) : facultatif, masque l'outil à l'utilisateur.
+   Et, facultatif :
+     reviewReply({ content, executed, messages, user, pageContext }) => null
+       | { retry: "consigne" , fallback?: "texte" } | { replace: "texte" }
+       | { call: { name, args }, fallback?: "texte" }
+   - executed : outils réellement exécutés pendant CETTE requête
+     ([{ name, args, result }], result = objet renvoyé par run) ;
+   - retry : la réponse est écartée et le modèle relancé UNE fois avec la
+     consigne (message system) ; si ce n'est plus possible (dernier tour,
+     relance déjà faite), `fallback` remplace la réponse s'il est fourni ;
+   - replace : la réponse est remplacée telle quelle ;
+   - call : la réponse est écartée et l'outil est exécuté par le serveur
+     (arguments validés par zod comme un appel du modèle), puis le modèle
+     reformule à partir du résultat. Pour une demande non ambiguë qu'un
+     petit modèle ne transforme pas en appel d'outil. Une fois par requête.
+   Sert aux garde-fous déterministes d'un module (ex. ticketing : un petit
+   modèle qui annonce une création sans avoir appelé l'outil).
 
    Actions d'interface : un outil peut demander au front une action SANS
    effet sur les données (ex. ouvrir un dossier à l'écran) via
@@ -37,6 +53,8 @@ import { chatCompletion } from "./ai.service.js";
 
 const MAX_TURNS = 5;
 const MAX_TOOL_RESULT_CHARS = 8000;
+/** Relances du modèle demandées par reviewReply, par requête. */
+const MAX_REVIEWS = 1;
 
 const NEUTRAL_TOOL_ERROR =
   "Les données n'ont pas pu être récupérées pour le moment. Dis-le simplement à l'utilisateur, sans inventer de réponse.";
@@ -80,7 +98,7 @@ function parseArguments(raw) {
 async function executeToolCall(
   call,
   toolsByName,
-  { user, signal, moduleName, addAction, messages },
+  { user, signal, moduleName, addAction, messages, record },
 ) {
   const name = call?.function?.name;
   const tool = toolsByName.get(name);
@@ -123,6 +141,7 @@ async function executeToolCall(
     logger.info(
       `[AI][${moduleName}] Outil ${name} exécuté (${Date.now() - startedAt} ms)`,
     );
+    record?.({ name, args: parsed.data, result });
     return serializeToolResult(result);
   } catch (err) {
     if (signal?.aborted) throw err;
@@ -183,6 +202,12 @@ export async function runAssistant({
   };
   const result = (content) => ({ content, actions: [...actions.values()] });
 
+  // Outils exécutés pendant cette requête (cf. reviewReply)
+  const executed = [];
+  const record = (entry) => executed.push(entry);
+  let reviewsLeft = MAX_REVIEWS;
+  let forcedCallsLeft = 1;
+
   const conversation = [
     { role: "system", content: systemPrompt },
     ...messages.map(({ role, content }) => ({ role, content })),
@@ -199,6 +224,65 @@ export async function runAssistant({
     });
 
     if (!reply.tool_calls?.length || isLastTurn) {
+      if (reply.content && module.reviewReply) {
+        const review = await module.reviewReply({
+          content: reply.content,
+          executed,
+          messages,
+          user,
+          pageContext,
+        });
+        if (review?.replace) {
+          logger.warn(`[AI][${moduleName}] Réponse remplacée par le garde-fou.`);
+          return result(review.replace);
+        }
+        if (review?.call && !isLastTurn && forcedCallsLeft > 0) {
+          forcedCallsLeft--;
+          logger.warn(
+            `[AI][${moduleName}] Garde-fou : appel de ${review.call.name} par le serveur.`,
+          );
+          const call = {
+            id: `forced_${turn}`,
+            type: "function",
+            function: {
+              name: review.call.name,
+              arguments: JSON.stringify(review.call.args ?? {}),
+            },
+          };
+          conversation.push({ role: "assistant", content: null, tool_calls: [call] });
+          const content = await executeToolCall(call, toolsByName, {
+            user,
+            signal,
+            moduleName,
+            addAction,
+            messages,
+            record,
+          });
+          conversation.push({ role: "tool", tool_call_id: call.id, content });
+          continue;
+        }
+        if (review?.call && review.fallback) {
+          logger.warn(`[AI][${moduleName}] Réponse remplacée par le garde-fou.`);
+          return result(review.fallback);
+        }
+        if (review?.retry) {
+          if (!isLastTurn && reviewsLeft > 0) {
+            reviewsLeft--;
+            logger.warn(
+              `[AI][${moduleName}] Réponse écartée par le garde-fou, relance du modèle.`,
+            );
+            conversation.push(
+              { role: "assistant", content: reply.content },
+              { role: "system", content: review.retry },
+            );
+            continue;
+          }
+          if (review.fallback) {
+            logger.warn(`[AI][${moduleName}] Réponse remplacée par le garde-fou.`);
+            return result(review.fallback);
+          }
+        }
+      }
       if (reply.content) return result(reply.content);
       // Action demandée mais aucun texte : réponse minimale plutôt qu'une
       // erreur (l'action, elle, a bien été vérifiée par l'outil).
@@ -230,6 +314,7 @@ export async function runAssistant({
         moduleName,
         addAction,
         messages,
+        record,
       });
       conversation.push({ role: "tool", tool_call_id: call.id, content });
     }

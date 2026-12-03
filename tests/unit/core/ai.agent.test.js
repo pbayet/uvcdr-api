@@ -171,6 +171,79 @@ describe("core/services/ai.agent :: runAssistant", () => {
   });
 });
 
+describe("core/services/ai.agent :: reviewReply (garde-fou du module)", () => {
+  beforeEach(() => {
+    chatCompletion.mockReset();
+  });
+
+  it("relance le modèle avec la consigne, en lui passant les outils exécutés", async () => {
+    const module = makeModule();
+    module.reviewReply = vi.fn(({ content, executed }) =>
+      content === "Fait !" && !executed.length ? { retry: "Appelle echo." } : null,
+    );
+    chatCompletion
+      .mockResolvedValueOnce({ role: "assistant", content: "Fait !" })
+      .mockResolvedValueOnce(toolCall("echo", { texte: "abc" }))
+      .mockResolvedValueOnce({ role: "assistant", content: "Vraiment fait." });
+
+    const { content } = await runAssistant({ module, user: {}, messages });
+
+    expect(content).toBe("Vraiment fait.");
+    // Même tableau que les appels suivants : on cherche la consigne.
+    const sent = chatCompletion.mock.calls[1][0].messages;
+    const at = sent.findIndex((m) => m.role === "system" && m.content === "Appelle echo.");
+    expect(at).toBeGreaterThan(0);
+    expect(sent[at - 1]).toEqual({ role: "assistant", content: "Fait !" });
+    expect(module.reviewReply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        executed: [{ name: "echo", args: { texte: "abc" }, result: { texte: "abc" } }],
+      }),
+    );
+  });
+
+  it("une seule relance, puis la réponse de repli", async () => {
+    const module = makeModule();
+    module.reviewReply = vi.fn(() => ({ retry: "Appelle echo.", fallback: "Rien n'a été fait." }));
+    chatCompletion.mockResolvedValue({ role: "assistant", content: "Fait !" });
+
+    const { content } = await runAssistant({ module, user: {}, messages });
+
+    expect(content).toBe("Rien n'a été fait.");
+    expect(chatCompletion).toHaveBeenCalledTimes(2);
+  });
+
+  it("call : l'outil est exécuté par le serveur, puis le modèle reformule", async () => {
+    const module = makeModule();
+    module.reviewReply = vi.fn(({ executed }) =>
+      executed.length ? null : { call: { name: "echo", args: { texte: "forcé" } } },
+    );
+    chatCompletion
+      .mockResolvedValueOnce({ role: "assistant", content: "Je ne sais pas." })
+      .mockResolvedValueOnce({ role: "assistant", content: "Écho : forcé." });
+
+    const { content } = await runAssistant({ module, user: {}, messages });
+
+    expect(content).toBe("Écho : forcé.");
+    const sent = chatCompletion.mock.calls[1][0].messages;
+    const tool = sent.find((m) => m.role === "tool");
+    expect(JSON.parse(tool.content)).toEqual({ texte: "forcé" });
+    expect(module.reviewReply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        executed: [{ name: "echo", args: { texte: "forcé" }, result: { texte: "forcé" } }],
+      }),
+    );
+  });
+
+  it("replace : réponse remplacée sans relance", async () => {
+    const module = makeModule();
+    module.reviewReply = vi.fn(() => ({ replace: "Remplacée." }));
+    chatCompletion.mockResolvedValueOnce({ role: "assistant", content: "Fait !" });
+
+    expect((await runAssistant({ module, user: {}, messages })).content).toBe("Remplacée.");
+    expect(chatCompletion).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("core/services/ai.agent :: serializeToolResult", () => {
   it("tronque les résultats trop longs", () => {
     const text = serializeToolResult({ data: "x".repeat(20_000) });

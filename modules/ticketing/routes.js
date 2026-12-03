@@ -1,10 +1,17 @@
 import express from "express";
 import * as authMiddlewares from "../../core/middlewares/auth.middleware.js";
 import * as controllers from "./controllers.js";
+import * as assistantControllers from "./assistant/controllers.js";
+import { scheduleDailyTask } from "../../core/utils/scheduler.utils.js";
 
 const router = express.Router();
 
 const IS_PROD = process.env.NODE_ENV === "production";
+
+// Purge quotidienne de l'historique de l'assistant IA (conversations
+// inactives depuis plus de AI_HISTORY_RETENTION_DAYS jours, APPCOD 'TCK' ;
+// cf. core/config/aiHistory.config.js). Décalée de celle de la FSA (03:50).
+scheduleDailyTask(assistantControllers.purgeAssistantHistory, 3, 55);
 
 /* ─────────────────────────────────────────────
    DEV — Test des templates d'email (envoie un exemplaire de chaque
@@ -709,6 +716,71 @@ router.put(
   async (req, res, next) => {
     try {
       res.json(await controllers.updateMyUserSettings(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/* ─────────────────────────────────────────────
+   Assistant IA Unisson — relais vers l'IA interne (cf.
+   core/services/ai.service.js et modules/ticketing/assistant/). Si le
+   client abandonne (bouton « Stop », chat fermé), on annule aussi l'appel
+   au modèle.
+───────────────────────────────────────────── */
+router.post(
+  "/assistant/chat",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    const controller = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    try {
+      res.json(
+        await assistantControllers.postAssistantChat(req, controller.signal),
+      );
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      next(err);
+    }
+  },
+);
+
+/* ─────────────────────────────────────────────
+   Assistant IA Unisson — historique des conversations de l'utilisateur
+   (adaptateur `history` d'AiChat, cf. TicketingAssistant.tsx côté front).
+───────────────────────────────────────────── */
+router.get(
+  "/assistant/conversations",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await assistantControllers.getAssistantConversations(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
+  "/assistant/conversations/:id",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await assistantControllers.getAssistantConversation(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.delete(
+  "/assistant/conversations/:id",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await assistantControllers.deleteAssistantConversation(req));
     } catch (err) {
       next(err);
     }
