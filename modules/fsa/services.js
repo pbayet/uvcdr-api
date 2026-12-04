@@ -1741,20 +1741,149 @@ export async function getViewFields() {
 }
 
 export async function getGestConditions() {
+  // TABNAM était absent du SELECT : le front ne pouvait ni afficher la table
+  // testée ni pré-remplir le formulaire de modification.
   const result = await runQuery({
     moduleUrl: import.meta.url,
     query: `
       SELECT CNDID
           ,NUMGES
+          ,TABNAM
           ,COLNAM
           ,OPRT
           ,VALTEST
+          ,CAST(COALESCE(ACTIF, 1) AS BIT) AS ACTIF
+          ,CREUSR
+          ,CREDAT
+          ,MODUSR
+          ,MODDAT
       FROM FSAVALCNDSET
+      ORDER BY NUMGES, CNDID
     `,
     ttl: false,
   });
 
   return result.recordset;
+}
+
+/** Une condition (ou undefined) — sert à vérifier son existence. */
+export async function getGestCondition(CNDID) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+      SELECT CNDID, NUMGES, TABNAM, COLNAM, OPRT, VALTEST,
+             CAST(COALESCE(ACTIF, 1) AS BIT) AS ACTIF,
+             CREUSR, CREDAT, MODUSR, MODDAT
+      FROM FSAVALCNDSET
+      WHERE CNDID = @CNDID
+    `,
+    inputs: { CNDID: { type: sql.Int, value: CNDID } },
+  });
+
+  return result.recordset?.[0];
+}
+
+/** Le gestionnaire existe-t-il dans FSAGES (FK de FSAVALCNDSET.NUMGES) ? */
+export async function gestionnaireExists(NUMGES) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `SELECT 1 AS FOUND FROM FSAGES WHERE NUMGES = @NUMGES`,
+    inputs: { NUMGES: { type: sql.VarChar(15), value: NUMGES } },
+  });
+
+  return !!result.recordset?.length;
+}
+
+/**
+ * Ajoute une condition de validation à un gestionnaire. Pas de recalcul
+ * ici : usp_UpdateFsaConditionResults est relancée à chaque lecture de
+ * vw_FsaServicesMustValidate (cf. getGestsMustValidate & co).
+ */
+export async function postGestCondition(
+  NUMGES,
+  TABNAM,
+  COLNAM,
+  OPRT,
+  VALTEST,
+  ACTIF,
+  CREUSR,
+) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+      INSERT INTO FSAVALCNDSET
+        (NUMGES, TABNAM, COLNAM, OPRT, VALTEST, ACTIF, CREUSR, CREDAT)
+      OUTPUT INSERTED.CNDID AS CNDID
+      VALUES
+        (@NUMGES, @TABNAM, @COLNAM, @OPRT, @VALTEST, @ACTIF, @CREUSR, SYSUTCDATETIME())
+    `,
+    inputs: {
+      NUMGES: { type: sql.VarChar(15), value: NUMGES },
+      TABNAM: { type: sql.VarChar(50), value: TABNAM },
+      COLNAM: { type: sql.VarChar(50), value: COLNAM },
+      OPRT: { type: sql.VarChar(20), value: OPRT },
+      VALTEST: { type: sql.VarChar(255), value: VALTEST },
+      ACTIF: { type: sql.Bit, value: ACTIF },
+      CREUSR: { type: sql.VarChar(50), value: CREUSR },
+    },
+  });
+
+  return result.recordset?.[0]?.CNDID;
+}
+
+export async function patchGestCondition(
+  CNDID,
+  TABNAM,
+  COLNAM,
+  OPRT,
+  VALTEST,
+  ACTIF,
+  MODUSR,
+) {
+  // ACTIF absent (undefined → null) : on conserve la valeur en base.
+  await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+      UPDATE FSAVALCNDSET
+      SET TABNAM = @TABNAM,
+          COLNAM = @COLNAM,
+          OPRT = @OPRT,
+          VALTEST = @VALTEST,
+          ACTIF = COALESCE(@ACTIF, ACTIF),
+          MODUSR = @MODUSR,
+          MODDAT = SYSUTCDATETIME()
+      WHERE CNDID = @CNDID
+    `,
+    inputs: {
+      CNDID: { type: sql.Int, value: CNDID },
+      TABNAM: { type: sql.VarChar(50), value: TABNAM },
+      COLNAM: { type: sql.VarChar(50), value: COLNAM },
+      OPRT: { type: sql.VarChar(20), value: OPRT },
+      VALTEST: { type: sql.VarChar(255), value: VALTEST },
+      ACTIF: { type: sql.Bit, value: ACTIF },
+      MODUSR: { type: sql.VarChar(50), value: MODUSR },
+    },
+  });
+
+  return true;
+}
+
+/**
+ * Supprime une condition et ses résultats calculés (FSAVALCNDRESULT est
+ * entièrement recalculée à la prochaine lecture, mais on évite qu'une
+ * lecture intermédiaire voie encore la condition comme satisfaite).
+ */
+export async function deleteGestCondition(CNDID) {
+  await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+      DELETE FROM FSAVALCNDRESULT WHERE CNDID = @CNDID;
+      DELETE FROM FSAVALCNDSET WHERE CNDID = @CNDID;
+    `,
+    inputs: { CNDID: { type: sql.Int, value: CNDID } },
+  });
+
+  return true;
 }
 
 /* -------------------------------------------------------------------------- */

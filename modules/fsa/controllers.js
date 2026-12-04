@@ -946,8 +946,119 @@ export async function getValEmails() {
   return services.getValEmails();
 }
 
+/**
+ * Opérateurs réellement évalués par dbo.usp_UpdateFsaConditionResults (liste
+ * blanche en dur dans la procédure). FSAVALCNDOPR en contient d'autres
+ * (!=, LIKE_START, INCLUS…) que la procédure ignore silencieusement : une
+ * condition utilisant l'un d'eux ne serait jamais satisfaite. On ne laisse
+ * donc créer/modifier une condition qu'avec ceux-ci, et on les signale au
+ * front via SUPPORTED.
+ */
+const SUPPORTED_CONDITION_OPERATORS = [
+  "=",
+  "<>",
+  ">",
+  ">=",
+  "<",
+  "<=",
+  "LIKE",
+  "IN",
+  "NOT IN",
+  "IS NULL",
+  "IS NOT NULL",
+];
+const NO_VALUE_OPERATORS = ["IS NULL", "IS NOT NULL"];
+const LIST_OPERATORS = ["IN", "NOT IN"];
+
 export async function getConditionOperators() {
-  return services.getConditionOperators();
+  const operators = await services.getConditionOperators();
+  return (operators ?? []).map((o) => ({
+    ...o,
+    SUPPORTED: SUPPORTED_CONDITION_OPERATORS.includes(o.OPRCOD),
+  }));
+}
+
+function badRequest(message) {
+  const err = new Error(message);
+  err.status = 400;
+  return err;
+}
+
+/**
+ * Pour IN / NOT IN, la procédure injecte VALTEST tel quel entre parenthèses
+ * (`col IN (<VALTEST>)`) : on la normalise ici en une liste de littéraux
+ * SQL correctement échappés ('a','b'), pour qu'une saisie libre ne puisse
+ * ni casser la requête dynamique ni y injecter du SQL. Une liste déjà au
+ * bon format ('VAL','BRO') est reconstruite à l'identique.
+ */
+function normalizeListValue(raw) {
+  const text = String(raw ?? "").trim();
+  const QUOTED_LIST = /^\s*'(?:[^']|'')*'(?:\s*,\s*'(?:[^']|'')*')*\s*$/;
+
+  const items = QUOTED_LIST.test(text)
+    ? (text.match(/'(?:[^']|'')*'/g) ?? []).map((s) =>
+        s.slice(1, -1).replace(/''/g, "'"),
+      )
+    : text.split(/[,;]/).map((s) => s.trim());
+
+  const cleaned = items.filter((s) => s !== "");
+  if (!cleaned.length) {
+    throw badRequest("La liste de valeurs est vide (ex : VAL, BRO).");
+  }
+
+  return cleaned.map((s) => `'${s.replace(/'/g, "''")}'`).join(",");
+}
+
+/**
+ * Vérifie une condition avant écriture et renvoie VALTEST normalisée :
+ *   - TABNAM / COLNAM doivent figurer dans GET /view/fields (tables dbo
+ *     ayant une colonne NUMDOS, cf. services.getViewFields) — la procédure
+ *     fait `SELECT t.NUMDOS FROM <TABNAM>` ;
+ *   - OPRT doit être un opérateur connu ET évalué par la procédure ;
+ *   - VALTEST est obligatoire sauf pour IS NULL / IS NOT NULL (vidée).
+ */
+async function assertValidCondition({ TABNAM, COLNAM, OPRT, VALTEST }) {
+  const [viewFields, operators] = await Promise.all([
+    services.getViewFields(),
+    services.getConditionOperators(),
+  ]);
+
+  const field = (viewFields ?? []).find(
+    (f) =>
+      f.TableName.toLowerCase() === TABNAM.toLowerCase() &&
+      f.ColumnName.toLowerCase() === COLNAM.toLowerCase(),
+  );
+  if (!field) {
+    throw badRequest(
+      `La colonne "${COLNAM}" n'existe pas dans la table "${TABNAM}" (ou cette table n'a pas de colonne NUMDOS).`,
+    );
+  }
+
+  const isKnown = (operators ?? []).some((o) => o.OPRCOD === OPRT);
+  if (!isKnown || !SUPPORTED_CONDITION_OPERATORS.includes(OPRT)) {
+    throw badRequest(
+      `L'opérateur "${OPRT}" n'est pas pris en charge par le calcul des conditions.`,
+    );
+  }
+
+  let value = VALTEST ?? "";
+  if (NO_VALUE_OPERATORS.includes(OPRT)) {
+    value = null;
+  } else if (!value) {
+    throw badRequest("La valeur à tester est obligatoire.");
+  } else if (LIST_OPERATORS.includes(OPRT)) {
+    value = normalizeListValue(value);
+    if (value.length > 255) {
+      throw badRequest("La liste de valeurs ne doit pas dépasser 255 caractères.");
+    }
+  }
+
+  // Noms canoniques (casse de la base) : la procédure les QUOTENAME().
+  return {
+    TABNAM: field.TableName,
+    COLNAM: field.ColumnName,
+    VALTEST: value,
+  };
 }
 
 export async function getViewFields() {
@@ -1852,6 +1963,71 @@ export async function deleteValidation(req) {
   // Une validation supprimée repart de zéro : ses liens aussi.
   await services.delsertLiens(NUMDOS, [], CREUSR, NUMGES);
   broadcastFsaFolder("fsa.folder.updated", { NUMDOS });
+  return true;
+}
+
+/* ─────────────────────────────────────────────
+   Conditions de validation d'un gestionnaire (FSAVALCNDSET) — cf.
+   Paramètres > Gestionnaires > « Conditions » côté front (PositionCard).
+───────────────────────────────────────────── */
+
+export async function postGestCondition(req) {
+  const params = v.gestConditionCreateSchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
+  );
+
+  if (!(await services.gestionnaireExists(params.NUMGES))) {
+    throw badRequest(
+      `Le gestionnaire "${params.NUMGES}" n'existe pas : ajoutez d'abord le poste.`,
+    );
+  }
+
+  const { TABNAM, COLNAM, VALTEST } = await assertValidCondition(params);
+  const { CREUSR } = getUserIdentity(req);
+
+  const CNDID = await services.postGestCondition(
+    params.NUMGES,
+    TABNAM,
+    COLNAM,
+    params.OPRT,
+    VALTEST,
+    params.ACTIF ?? true,
+    CREUSR,
+  );
+
+  return services.getGestCondition(CNDID);
+}
+
+export async function patchGestCondition(req) {
+  const params = v.gestConditionPatchSchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
+  );
+
+  const existing = await services.getGestCondition(params.CNDID);
+  if (!existing) throw new Error("DATA_NOT_FOUND");
+
+  const { TABNAM, COLNAM, VALTEST } = await assertValidCondition(params);
+  const { CREUSR } = getUserIdentity(req);
+
+  await services.patchGestCondition(
+    params.CNDID,
+    TABNAM,
+    COLNAM,
+    params.OPRT,
+    VALTEST,
+    params.ACTIF,
+    CREUSR,
+  );
+
+  return services.getGestCondition(params.CNDID);
+}
+
+export async function deleteGestCondition(req) {
+  const { CNDID } = v.gestConditionDeleteSchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
+  );
+
+  await services.deleteGestCondition(CNDID);
   return true;
 }
 

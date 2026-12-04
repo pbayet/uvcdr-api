@@ -350,6 +350,20 @@ router.post(
   },
 );
 
+// Conditions de validation d'un gestionnaire (FSAVALCNDSET), cf.
+// controllers.postGestCondition.
+router.post(
+  "/gestionnaire/condition",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.status(201).json(await controllers.postGestCondition(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 /* -------------------------------------------------------------------------- */
 /*                                 PATCHS                                     */
 /* -------------------------------------------------------------------------- */
@@ -444,6 +458,20 @@ router.patch(
   },
 );
 
+// Conditions de validation d'un gestionnaire (FSAVALCNDSET), cf.
+// controllers.patchGestCondition.
+router.patch(
+  "/gestionnaire/condition",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.patchGestCondition(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 /* -------------------------------------------------------------------------- */
 /*                                 DELETES                                    */
 /* -------------------------------------------------------------------------- */
@@ -478,6 +506,20 @@ router.delete(
   async (req, res, next) => {
     try {
       res.json(await controllers.deleteGestionnaire(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// Conditions de validation d'un gestionnaire (FSAVALCNDSET), cf.
+// controllers.deleteGestCondition.
+router.delete(
+  "/gestionnaire/condition",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.deleteGestCondition(req));
     } catch (err) {
       next(err);
     }

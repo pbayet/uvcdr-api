@@ -249,6 +249,43 @@ export const gestionnaireDeleteSchema = z.object({
 });
 
 /* ─────────────────────────────────────────────
+   CONDITIONS DE VALIDATION (FSAVALCNDSET)
+   Une condition rend un gestionnaire « valideur requis » pour les dossiers
+   où TABNAM.COLNAM <OPRT> VALTEST est vrai (cf. usp_UpdateFsaConditionResults
+   et vw_FsaServicesMustValidate : un gestionnaire sans condition valide
+   tous les dossiers, avec conditions seulement ceux qui en satisfont une).
+   La cohérence table/colonne/opérateur avec la base est contrôlée dans
+   controllers.assertValidCondition (dépend de données en base).
+───────────────────────────────────────────── */
+
+const conditionFieldsSchema = {
+  TABNAM: z.string().trim().min(1, "La table est obligatoire.").max(50),
+  COLNAM: z.string().trim().min(1, "La colonne est obligatoire.").max(50),
+  OPRT: z.string().trim().min(1, "L'opérateur est obligatoire.").max(20),
+  // Facultative pour IS NULL / IS NOT NULL (contrôlé dans le contrôleur).
+  VALTEST: z
+    .string()
+    .trim()
+    .max(255, "La valeur ne doit pas dépasser 255 caractères.")
+    .nullish(),
+  ACTIF: bool.optional(),
+};
+
+export const gestConditionCreateSchema = z.object({
+  NUMGES: z.string().trim().min(1, "NUMGES est obligatoire.").max(15),
+  ...conditionFieldsSchema,
+});
+
+export const gestConditionPatchSchema = z.object({
+  CNDID: z.coerce.number().int().positive("CNDID est obligatoire."),
+  ...conditionFieldsSchema,
+});
+
+export const gestConditionDeleteSchema = z.object({
+  CNDID: z.coerce.number().int().positive("CNDID est obligatoire."),
+});
+
+/* ─────────────────────────────────────────────
    FSA — PATCH (dossier complet)
 ───────────────────────────────────────────── */
 
