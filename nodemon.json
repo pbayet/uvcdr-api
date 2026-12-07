@@ -11,8 +11,10 @@
     "tmp/",
     "tests/",
     "loadtest/",
+    "coverage/",
+    "restart.trigger",
     "api.http",
     "*.test.js"
   ],
-  "delay": 500
+  "delay": 1000
 }

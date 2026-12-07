@@ -36,7 +36,17 @@ Les fichiers ignorés par Git ne sont pas touchés : `.env`, `uploads/`, `logs/`
 
 - Le `.env` de prod est présent à la racine.
 - `git status` affiche « nothing to commit ».
-- Dans `ecosystem.prod.config.cjs`, `watch` vaut **`["restart.trigger"]`** et jamais `true`. Sinon, PM2 redémarre l'API en plein `git pull`.
+- Dans `ecosystem.prod.config.cjs`, `watch` vaut **`["restart.trigger"]`** et jamais `true`. Sinon, PM2 redémarre l'API en plein `git pull`. Conséquence voulue : modifier un fichier de code sur le serveur ne redémarre **pas** l'API ; seul `npm run deploy` (ou `pm2 reload`) le fait.
+
+### Droits sur le dossier de l'API
+
+Sur `D:\`, le groupe *Utilisateurs* n'a par défaut que la lecture, et les fichiers créés depuis une console administrateur (clone, `git reset`, `npm install`) appartiennent aux *Administrateurs*. Sans droit explicite, un compte non administrateur ne peut donc rien enregistrer dans le dossier. Plutôt que de lancer VS Code ou PowerShell en administrateur, donne le droit *Modification* au compte (ou au groupe) qui administre l'API, une fois, depuis un PowerShell administrateur :
+
+```powershell
+icacls "D:\SITES\API" /grant "UVCDR\<compte ou groupe>:(OI)(CI)M" /T /C /Q
+```
+
+Le droit de SERVICE RÉSEAU (runner) est posé par `scripts/install-runner.ps1`. Le compte qui fait tourner PM2 doit aussi pouvoir écrire dans `logs/`, `uploads/` et `tmp/`.
 
 ---
 
