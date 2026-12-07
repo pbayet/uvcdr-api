@@ -27,6 +27,10 @@ import { logger } from "../../config/logger.config.js";
                    n'appelle plus les outils, invente des tickets et ses
                    réponses s'arrêtent au milieu d'une phrase. 0 = ne rien
                    envoyer (valeur réglée dans Open WebUI).
+     AI_MAX_TOKENS (optionnel, défaut 500) longueur max d'une réponse du
+                   modèle (max_tokens). À ~7 tokens/s pour un modèle 8B,
+                   500 tokens ≈ 70 s de rédaction ; une liste de 10 tickets
+                   en fait ~350. 0 = pas de limite.
      AI_LOG_PROMPT (optionnel, défaut false) true = affiche dans la console
                    (stdout seulement, jamais dans les fichiers de log) tout
                    ce qui est envoyé au modèle : messages complets et
@@ -41,10 +45,15 @@ import { logger } from "../../config/logger.config.js";
    Chaque appel journalise aussi (niveau debug) la taille de ce qui est
    envoyé, par partie, et le nombre réel de tokens compté par le serveur
    (usage.prompt_tokens), à comparer à AI_NUM_CTX.
+
+   Streaming : avec `onDelta`, la réponse est demandée en flux
+   (stream: true) et chaque morceau de texte est transmis dès son arrivée.
+   Le message renvoyé à la fin est le même qu'en mode normal.
 ═══════════════════════════════════════════════════════════════ */
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_NUM_CTX = 16_384;
+const DEFAULT_MAX_TOKENS = 500;
 
 /**
  * Appel d'outil demandé par le modèle (format OpenAI).
@@ -75,12 +84,101 @@ function getConfig() {
   if (!url || !key || !model) throw new Error("AI_NOT_CONFIGURED");
 
   const timeout = Number(process.env.AI_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
-  const rawCtx = process.env.AI_NUM_CTX?.trim();
-  const numCtx =
-    rawCtx === undefined || rawCtx === ""
-      ? DEFAULT_NUM_CTX
-      : Math.max(0, Math.trunc(Number(rawCtx) || 0));
-  return { url, key, model, timeout, numCtx };
+  const numCtx = readCount("AI_NUM_CTX", DEFAULT_NUM_CTX);
+  const maxTokens = readCount("AI_MAX_TOKENS", DEFAULT_MAX_TOKENS);
+  return { url, key, model, timeout, numCtx, maxTokens };
+}
+
+/** Entier positif lu dans le .env (absent = `fallback`, 0 = désactivé). */
+function readCount(name, fallback) {
+  const raw = process.env[name]?.trim();
+  if (raw === undefined || raw === "") return fallback;
+  return Math.max(0, Math.trunc(Number(raw) || 0));
+}
+
+/**
+ * Lit une réponse en flux (SSE au format OpenAI : `data: {chunk}` puis
+ * `data: [DONE]`) et reconstitue l'équivalent d'une réponse normale.
+ * Les appels d'outils arrivent par morceaux, reliés par leur `index`.
+ * @param {Response} response
+ * @param {(text: string) => void} onDelta
+ */
+async function readStream(response, onDelta) {
+  let content = "";
+  const toolCalls = [];
+  let finishReason = null;
+  let usage = null;
+
+  const handleChunk = (chunk) => {
+    if (chunk?.error) {
+      const detail = chunk.error?.message ?? JSON.stringify(chunk.error);
+      throw Object.assign(new Error("AI_STREAM_ERROR"), { detail });
+    }
+    if (chunk?.usage) usage = chunk.usage;
+    const choice = chunk?.choices?.[0];
+    if (!choice) return;
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+    const delta = choice.delta ?? {};
+    if (typeof delta.content === "string" && delta.content) {
+      content += delta.content;
+      onDelta(delta.content);
+    }
+    for (const [position, part] of (delta.tool_calls ?? []).entries()) {
+      const index = Number.isInteger(part?.index) ? part.index : position;
+      const call = (toolCalls[index] ??= {
+        id: "",
+        type: "function",
+        function: { name: "", arguments: "" },
+      });
+      if (part.id) call.id = part.id;
+      if (part.type) call.type = part.type;
+      if (part.function?.name) call.function.name += part.function.name;
+      const args = part.function?.arguments;
+      if (typeof args === "string") call.function.arguments += args;
+      else if (args && typeof args === "object")
+        call.function.arguments = JSON.stringify(args);
+    }
+  };
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const handleLine = (line) => {
+    if (!line.startsWith("data:")) return;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    let chunk;
+    try {
+      chunk = JSON.parse(data);
+    } catch {
+      return; // ligne incomplète ou de service : ignorée
+    }
+    handleChunk(chunk);
+  };
+
+  for await (const bytes of response.body) {
+    buffer += decoder.decode(bytes, { stream: true });
+    let newline;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      handleLine(buffer.slice(0, newline).replace(/\r$/, ""));
+      buffer = buffer.slice(newline + 1);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer) handleLine(buffer.replace(/\r$/, ""));
+
+  return {
+    usage,
+    choices: [
+      {
+        finish_reason: finishReason,
+        message: {
+          role: "assistant",
+          content,
+          tool_calls: toolCalls.filter(Boolean),
+        },
+      },
+    ],
+  };
 }
 
 /** Ordre de grandeur en tokens (≈ 4 caractères par token). */
@@ -216,10 +314,15 @@ function formatResponse({ status, ms, usage, message, finishReason }) {
  * @param {AiMessage[]} options.messages Conversation (system / user / assistant / tool).
  * @param {AiToolDefinition[]} [options.tools] Outils proposés au modèle (format OpenAI).
  * @param {AbortSignal} [options.signal] Annulation (ex : client déconnecté).
- * @returns {Promise<{ role: "assistant", content: string | null, tool_calls?: AiToolCall[], truncated?: true }>}
+ * @param {(text: string) => void} [options.onDelta] Streaming : reçoit chaque
+ *   morceau de texte dès que le modèle l'écrit (cf. en-tête).
+ * @returns {Promise<{ role: "assistant", content: string | null, tool_calls?: AiToolCall[], truncated?: "max_tokens" | "context" }>}
+ *   `truncated` : réponse coupée, par la limite AI_MAX_TOKENS ou par le
+ *   contexte plein.
  */
-export async function chatCompletion({ messages, tools, signal }) {
-  const { url, key, model, timeout, numCtx } = getConfig();
+export async function chatCompletion({ messages, tools, signal, onDelta }) {
+  const { url, key, model, timeout, numCtx, maxTokens } = getConfig();
+  const stream = typeof onDelta === "function";
 
   logger.debug(`[AI] Envoi au modèle : ${describeRequest(messages, tools)}`);
   const logToConsole = isEnabled("AI_LOG_PROMPT");
@@ -250,7 +353,8 @@ export async function chatCompletion({ messages, tools, signal }) {
       body: JSON.stringify({
         model,
         messages,
-        stream: false,
+        stream,
+        ...(maxTokens ? { max_tokens: maxTokens } : {}),
         ...(numCtx ? { options: { num_ctx: numCtx } } : {}),
         ...(tools?.length ? { tools, tool_choice: "auto" } : {}),
       }),
@@ -267,10 +371,23 @@ export async function chatCompletion({ messages, tools, signal }) {
   }
 
   let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
+  if (stream && response.ok && response.body) {
+    try {
+      payload = await readStream(response, onDelta);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      const reason = timeoutSignal.aborted
+        ? `délai de ${timeout} ms dépassé`
+        : (err.detail ?? err.message);
+      logger.error(`[AI] Réponse en flux interrompue (${url}) : ${reason}`);
+      throw new Error("AI_UNAVAILABLE");
+    }
+  } else {
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
   }
 
   if (promptFile) {
@@ -311,12 +428,17 @@ export async function chatCompletion({ messages, tools, signal }) {
     ? message.tool_calls.filter((call) => call?.function?.name)
     : [];
 
-  // Réponse coupée : contexte plein (num_ctx trop petit) ou limite de
-  // tokens atteinte. Journalisé pour pouvoir ajuster AI_NUM_CTX.
+  // Réponse coupée : limite AI_MAX_TOKENS atteinte, ou contexte plein
+  // (num_ctx trop petit). Journalisé pour pouvoir ajuster ces réglages.
   const finishReason = payload?.choices?.[0]?.finish_reason ?? null;
+  let truncated = null;
   if (finishReason === "length") {
+    truncated =
+      maxTokens && Number(usage?.completion_tokens) >= maxTokens
+        ? "max_tokens"
+        : "context";
     logger.warn(
-      `[AI] Réponse du modèle tronquée (finish_reason=length, ${payload?.usage?.prompt_tokens ?? "?"} tokens en entrée, num_ctx=${numCtx || "défaut serveur"}).`,
+      `[AI] Réponse du modèle tronquée (${truncated === "max_tokens" ? `limite de ${maxTokens} tokens atteinte` : "contexte plein"}, ${usage?.prompt_tokens ?? "?"} tokens en entrée, num_ctx=${numCtx || "défaut serveur"}).`,
     );
   }
 
@@ -329,6 +451,6 @@ export async function chatCompletion({ messages, tools, signal }) {
     role: "assistant",
     content,
     ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
-    ...(finishReason === "length" ? { truncated: true } : {}),
+    ...(truncated ? { truncated } : {}),
   };
 }

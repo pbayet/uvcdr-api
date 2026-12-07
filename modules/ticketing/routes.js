@@ -3,6 +3,7 @@ import * as authMiddlewares from "../../core/middlewares/auth.middleware.js";
 import * as controllers from "./controllers.js";
 import * as assistantControllers from "./assistant/controllers.js";
 import { scheduleDailyTask } from "../../core/utils/scheduler.utils.js";
+import { createSseReply, wantsEventStream } from "../../core/utils/sse.utils.js";
 
 const router = express.Router();
 
@@ -727,6 +728,9 @@ router.put(
    core/services/ai.service.js et modules/ticketing/assistant/). Si le
    client abandonne (bouton « Stop », chat fermé), on annule aussi l'appel
    au modèle.
+   Avec `Accept: text/event-stream`, la réponse est transmise au fur et à
+   mesure (événements delta / reset / done, cf. core/utils/sse.utils.js) ;
+   sinon elle part en JSON à la fin, comme avant.
 ───────────────────────────────────────────── */
 router.post(
   "/assistant/chat",
@@ -736,13 +740,19 @@ router.post(
     res.on("close", () => {
       if (!res.writableEnded) controller.abort();
     });
+    const sse = wantsEventStream(req) ? createSseReply(req, res) : null;
     try {
-      res.json(
-        await assistantControllers.postAssistantChat(req, controller.signal),
+      const reply = await assistantControllers.postAssistantChat(
+        req,
+        controller.signal,
+        sse ? (event) => sse.send(event.type, event) : undefined,
       );
+      if (sse) sse.end(reply);
+      else res.json(reply);
     } catch (err) {
       if (controller.signal.aborted) return;
-      next(err);
+      if (sse) sse.fail(err, next);
+      else next(err);
     }
   },
 );

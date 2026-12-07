@@ -29,7 +29,11 @@ export async function getAssistantAccess(req) {
   return aiAccess.getAssistantAccessForApp(req, ASSISTANT_APPCODE);
 }
 
-export async function postAssistantChat(req, signal) {
+/**
+ * POST /ticketing/assistant/chat — `onEvent` : streaming de la réponse
+ * (cf. runAssistant), quand le client l'a demandé.
+ */
+export async function postAssistantChat(req, signal, onEvent) {
   const access = await aiAccess.assertAssistantAccess(req, ASSISTANT_APPCODE);
 
   const { conversationId, message, history, instructions, pageContext } =
@@ -45,6 +49,7 @@ export async function postAssistantChat(req, signal) {
     pageContext,
     instructions,
     signal,
+    onEvent,
   });
 
   // Historique : un échec d'enregistrement est journalisé sans faire

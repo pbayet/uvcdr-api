@@ -450,4 +450,96 @@ describe("core/services/ai.agent :: contexte du modèle", () => {
     expect(content).toMatch(/^Avec/);
     expect(content).toMatch(/Réponse interrompue/);
   });
+
+  it("réponse coupée par la limite de tokens : invite à préciser la demande", async () => {
+    chatCompletion.mockResolvedValueOnce({ role: "assistant", content: "Avec", truncated: "max_tokens" });
+    const { content } = await runAssistant({ module: makeModule(), user: {}, messages });
+    expect(content).toMatch(/^Avec/);
+    expect(content).toMatch(/Précise ta demande/);
+  });
+});
+
+describe("core/services/ai.agent :: streaming (onEvent)", () => {
+  beforeEach(() => {
+    chatCompletion.mockReset();
+  });
+
+  /** Réponse du modèle qui « écrit » ses morceaux via onDelta. */
+  const streamed = (parts, reply) => async ({ onDelta }) => {
+    for (const part of parts) onDelta?.(part);
+    return reply;
+  };
+
+  it("transmet le texte au fur et à mesure", async () => {
+    chatCompletion.mockImplementationOnce(
+      streamed(["Sal", "ut"], { role: "assistant", content: "Salut" }),
+    );
+    const events = [];
+    const { content } = await runAssistant({
+      module: makeModule(),
+      user: {},
+      messages,
+      onEvent: (event) => events.push(event),
+    });
+    expect(content).toBe("Salut");
+    expect(events).toEqual([
+      { type: "delta", text: "Sal" },
+      { type: "delta", text: "ut" },
+    ]);
+  });
+
+  it("sans onEvent, le modèle n'est pas appelé en flux", async () => {
+    chatCompletion.mockResolvedValueOnce({ role: "assistant", content: "Salut" });
+    await runAssistant({ module: makeModule(), user: {}, messages });
+    expect(chatCompletion.mock.calls[0][0].onDelta).toBeUndefined();
+  });
+
+  it("efface le texte écrit avant un appel d'outil", async () => {
+    chatCompletion
+      .mockImplementationOnce(
+        streamed(["Je cherche"], { ...toolCall("echo", { texte: "a" }), content: "Je cherche" }),
+      )
+      .mockImplementationOnce(streamed(["Trouvé"], { role: "assistant", content: "Trouvé" }));
+    const events = [];
+    await runAssistant({
+      module: makeModule(),
+      user: {},
+      messages,
+      onEvent: (event) => events.push(event),
+    });
+    expect(events.map((e) => e.type)).toEqual(["delta", "reset", "delta"]);
+  });
+
+  it("pas d'effacement quand rien n'a été écrit avant l'appel d'outil", async () => {
+    chatCompletion
+      .mockResolvedValueOnce(toolCall("echo", { texte: "a" }))
+      .mockImplementationOnce(streamed(["Ok"], { role: "assistant", content: "Ok" }));
+    const events = [];
+    await runAssistant({
+      module: makeModule(),
+      user: {},
+      messages,
+      onEvent: (event) => events.push(event),
+    });
+    expect(events.map((e) => e.type)).toEqual(["delta"]);
+  });
+
+  it("efface la réponse écartée par le garde-fou avant la relance", async () => {
+    const module = makeModule();
+    module.reviewReply = vi.fn(({ content }) =>
+      content === "Fait !" ? { retry: "Appelle echo." } : null,
+    );
+    chatCompletion
+      .mockImplementationOnce(streamed(["Fait !"], { role: "assistant", content: "Fait !" }))
+      .mockImplementationOnce(streamed(["Bon"], { role: "assistant", content: "Bon" }));
+    const events = [];
+    const { content } = await runAssistant({
+      module,
+      user: {},
+      messages,
+      onEvent: (event) => events.push(event),
+    });
+    expect(content).toBe("Bon");
+    expect(events.map((e) => e.type)).toEqual(["delta", "reset", "delta"]);
+  });
 });

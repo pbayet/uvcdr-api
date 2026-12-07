@@ -72,6 +72,13 @@ import { chatCompletion } from "./ai.service.js";
    une demande sans ambiguïté (ex. ticketing : « oui » à un récapitulatif).
    Si l'outil renvoie un `texte_a_afficher`, la requête se termine sans
    aucun appel au modèle ; sinon le modèle répond avec ce résultat.
+
+   Streaming (facultatif, `onEvent`) : le texte du modèle est transmis au
+   fur et à mesure ({ type: "delta", text }). Quand ce texte ne sera pas la
+   réponse (le modèle appelle finalement un outil, ou le garde-fou écarte
+   la réponse et relance), { type: "reset" } demande de l'effacer. La
+   réponse renvoyée à la fin reste la seule qui fait foi : elle remplace
+   ce qui a été affiché (garde-fou, texte fourni par un outil…).
 ═══════════════════════════════════════════════════════════════ */
 
 const MAX_TURNS = 5;
@@ -83,8 +90,13 @@ const MAX_TOOL_RESULT_CHARS = 8000;
  */
 export const MAX_HISTORY_CHARS = 16_000;
 
-const TRUNCATED_NOTICE =
-  "\n\n_(Réponse interrompue : la conversation est devenue trop longue. Ouvre une nouvelle conversation pour continuer.)_";
+/** Mention ajoutée à une réponse coupée, selon la cause (cf. ai.service.js). */
+const TRUNCATED_NOTICES = {
+  context:
+    "\n\n_(Réponse interrompue : la conversation est devenue trop longue. Ouvre une nouvelle conversation pour continuer.)_",
+  max_tokens:
+    "\n\n_(Réponse interrompue : elle devenait trop longue. Précise ta demande pour une réponse plus courte.)_",
+};
 
 /** Relances du modèle demandées par reviewReply, par requête. */
 const MAX_REVIEWS = 1;
@@ -242,6 +254,8 @@ async function executeToolCall(
  *   (ex. AI_CHAT_RESPONSE_FORMAT de @uvcdr/unisson), ajoutées au message
  *   system APRÈS le prompt du module.
  * @param {AbortSignal} [options.signal] Annulation (client déconnecté).
+ * @param {(event: { type: "delta", text: string } | { type: "reset" }) => void} [options.onEvent]
+ *   Streaming de la réponse (cf. en-tête).
  * @returns {Promise<{ content: string, actions: object[], rejected: object[] }>}
  *   Texte de la réponse, actions d'interface demandées par les outils et
  *   réponses du modèle écartées par le garde-fou ({ action, content,
@@ -254,8 +268,24 @@ export async function runAssistant({
   pageContext,
   instructions,
   signal,
+  onEvent,
 }) {
   const moduleName = module?.name ?? "?";
+
+  // Texte du tour en cours déjà transmis au client (streaming) : à effacer
+  // s'il n'est pas la réponse (cf. en-tête).
+  let streamed = false;
+  const onDelta = onEvent
+    ? (text) => {
+        streamed = true;
+        onEvent({ type: "delta", text });
+      }
+    : undefined;
+  const discardStreamed = () => {
+    if (!streamed) return;
+    streamed = false;
+    onEvent({ type: "reset" });
+  };
 
   const modulePrompt = await module.buildSystemPrompt({
     user,
@@ -349,6 +379,7 @@ export async function runAssistant({
       messages: conversation,
       tools: isLastTurn ? undefined : toolDefinitions,
       signal,
+      onDelta,
     });
 
     if (!reply.tool_calls?.length || isLastTurn) {
@@ -376,6 +407,7 @@ export async function runAssistant({
           logger.warn(
             `[AI][${moduleName}] Garde-fou : appel de ${forced.name} par le serveur.`,
           );
+          discardStreamed();
           const text = await runServerCall(forced, `forced_${turn}`);
           if (text) return result(text);
           continue;
@@ -392,6 +424,7 @@ export async function runAssistant({
             logger.warn(
               `[AI][${moduleName}] Réponse écartée par le garde-fou, relance du modèle.`,
             );
+            discardStreamed();
             // Consigne en message "user" et non "system" : les modèles
             // Mistral (ministral) ne lisent pas un message system placé
             // après une réponse et se contentaient de prolonger leur
@@ -410,9 +443,10 @@ export async function runAssistant({
         }
       }
       if (reply.content) {
-        return result(
-          reply.truncated ? `${reply.content}${TRUNCATED_NOTICE}` : reply.content,
-        );
+        const notice = reply.truncated
+          ? (TRUNCATED_NOTICES[reply.truncated] ?? TRUNCATED_NOTICES.context)
+          : "";
+        return result(`${reply.content}${notice}`);
       }
       // Action demandée mais aucun texte : réponse minimale plutôt qu'une
       // erreur (l'action, elle, a bien été vérifiée par l'outil).
@@ -425,6 +459,8 @@ export async function runAssistant({
 
     // Certains serveurs omettent l'id : on en fournit un pour relier
     // chaque résultat à son appel.
+    // Texte écrit avant l'appel d'outil : ce n'est pas la réponse.
+    discardStreamed();
     const toolCalls = reply.tool_calls.map((call, index) => ({
       ...call,
       id: call.id || `call_${turn}_${index}`,
