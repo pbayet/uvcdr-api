@@ -87,6 +87,94 @@ function lastCitedTicket(messages = []) {
     .find(Boolean);
 }
 
+/** Question posée par l'assistant (ou le garde-fou) pour compléter une création. */
+const CREATE_ASK = /\bpour creer (le|ce|un) ticket\b|\bil me manque\b/;
+
+/** « même chose dans la description », « description : pareil »… */
+const SAME_DESCRIPTION =
+  /\bm[eê]me chose (dans|pour|en) (la )?description\b|\bdescription\s*(:|=)?\s*(pareil|idem|la m[eê]me( chose)?|m[eê]me chose)\b/i;
+
+/**
+ * Valeurs d'une demande de création écrite par l'utilisateur sous forme de
+ * champs (« titre : … description : … service : … », « objet : … »,
+ * « affecte-le à mon service ») : un petit modèle redemande parfois ce qui
+ * vient de lui être donné. Texte = un ou plusieurs messages de
+ * l'utilisateur. Renvoie les champs trouvés (éventuellement incomplets).
+ */
+export function parseCreationRequest(text) {
+  const raw = String(text ?? "");
+  const field = (labels) =>
+    raw
+      .match(
+        new RegExp(
+          `(?:^|[\\s.,;])(?:l['’]\\s*)?(?:${labels})\\s*(?::|=|\\s+est\\s+)\\s*([^\\n.;]+)`,
+          "i",
+        ),
+      )?.[1]
+      ?.trim()
+      .replace(/^[«"“]\s*|\s*[»"”]$/g, "");
+
+  const titre = field("titre|objet|sujet");
+  let description = SAME_DESCRIPTION.test(raw) ? titre : field("description|desc");
+  if (description && /^(pareil|idem|la m[eê]me( chose)?|m[eê]me chose)$/i.test(description)) {
+    description = titre;
+  }
+
+  let service = field("service destinataire|affectation|destinataire|service");
+  if (service) service = service.replace(/^(le |au )?service\s+/i, "").trim();
+  if (!service && /\b(mon|notre) service\b/i.test(raw)) service = "mon service";
+  if (service && /^(mon|notre) service$/i.test(service)) service = "mon service";
+
+  const demandeur =
+    field("demandeur") ??
+    raw.match(/\b(?:mets?|mettre)\s+([^,.;\n]+?)\s+(?:en|comme)\s+demandeur\b/i)?.[1]?.trim() ??
+    raw.match(/\ben demandeur\s+([^,.;\n]+)/i)?.[1]?.trim();
+
+  return Object.fromEntries(
+    Object.entries({ titre, description, service, demandeur }).filter(([, val]) => val),
+  );
+}
+
+/** Message qui demande seulement ce qui manque pour créer le ticket. */
+function missingForCreation(found = {}) {
+  const missing = [
+    !found.titre && "un titre court",
+    !found.description && "la description du problème",
+    !found.service && "le service destinataire",
+  ].filter(Boolean);
+  if (!missing.length || missing.length === 3) {
+    return "Pour créer le ticket, donne-moi un titre court, la description du problème et le service destinataire.";
+  }
+  const list =
+    missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} et ${missing.at(-1)}`;
+  return `Pour créer le ticket, il me manque ${list}.`;
+}
+
+/**
+ * Messages de l'utilisateur de la demande de création en cours : le dernier,
+ * plus les précédents tant que l'assistant ne faisait que compléter la
+ * création (au plus 4).
+ */
+function creationRequest(messages = []) {
+  const parts = [];
+  let active = false;
+  for (let i = messages.length - 1; i >= 0 && parts.length < 4; i--) {
+    const m = messages[i];
+    if (m.role === "user") {
+      parts.unshift(String(m.content ?? ""));
+      if (CREATE_REQUEST.test(looseText(m.content).toLowerCase())) {
+        active = true;
+        break;
+      }
+    } else if (CREATE_ASK.test(looseText(m.content).toLowerCase())) {
+      active = true;
+    } else {
+      break;
+    }
+  }
+  return active ? parseCreationRequest(parts.join("\n")) : null;
+}
+
 /**
  * Relit le récapitulatif de creer_ticket (texte_a_afficher, éventuellement
  * remis en forme : gras, puces) pour en retrouver les valeurs.
@@ -317,6 +405,18 @@ export function reviewTicketingReply({
     };
   }
 
+  // Demande de création dont l'utilisateur a donné titre, description et
+  // service (« titre : … description : … service : … ») : le serveur
+  // appelle creer_ticket, qui ne crée rien et renvoie le récapitulatif à
+  // confirmer. Évite de redemander ce qui vient d'être dit.
+  const request = !createCalled && !modifyRecapShown ? creationRequest(messages) : null;
+  if (request?.titre && request.description && request.service) {
+    return {
+      call: { name: "creer_ticket", args: request },
+      fallback: CREATE_FALLBACK,
+    };
+  }
+
   // Récapitulatif rédigé à la main : on veut celui de l'outil.
   if (!createCalled && looksLikeRecap(text)) {
     return {
@@ -334,8 +434,7 @@ export function reviewTicketingReply({
     !/\?\s*$/.test(String(content ?? "").trim())
   ) {
     return {
-      fallback:
-        "Pour créer le ticket, donne-moi un titre court, la description du problème et le service destinataire.",
+      fallback: missingForCreation(request ?? {}),
       retry:
         "L'utilisateur demande de créer un ticket : appelle MAINTENANT creer_ticket avec un titre court, la description et le service qu'il a donnés (l'outil ne crée rien sans sa confirmation et renvoie texte_a_afficher à recopier). S'il manque le service ou la description, pose seulement la question.",
     };

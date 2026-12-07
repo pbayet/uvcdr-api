@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("../../../../modules/ticketing/services.js", () => ({}));
 vi.mock("../../../../modules/ticketing/controllers.js", () => ({}));
 
-const { reviewTicketingReply } = await import(
+const { reviewTicketingReply, parseCreationRequest } = await import(
   "../../../../modules/ticketing/assistant/guard.js"
 );
 
@@ -328,5 +328,73 @@ describe("assistant ticketing :: reviewTicketingReply (modification et tâches)"
     });
     expect(review?.call?.name).not.toBe("deplacer_ticket");
     expect(review?.retry ?? "").not.toMatch(/deplacer_ticket/);
+  });
+});
+
+describe("assistant ticketing :: demande de création déjà complète (cas réels)", () => {
+  it("lit objet, « même chose » pour la description et « mon service »", () => {
+    expect(
+      parseCreationRequest(
+        "Bonjour, créé moi un ticket. objet : problème de vpn de Julien. tu met la meme chose dans la description. affecte le à mon service. merci",
+      ),
+    ).toEqual({
+      titre: "problème de vpn de Julien",
+      description: "problème de vpn de Julien",
+      service: "mon service",
+    });
+  });
+
+  it("lit titre, description, affectation et demandeur", () => {
+    expect(
+      parseCreationRequest(
+        "Créé moi un nouveau ticket. titre : pb vpn Julien. description : problème vpn. affectation: service informatique",
+      ),
+    ).toEqual({ titre: "pb vpn Julien", description: "problème vpn", service: "informatique" });
+    expect(
+      parseCreationRequest("pour mon service, met en demandeur Julie Bremond, l'objet est connexion casque"),
+    ).toMatchObject({ titre: "connexion casque", service: "mon service", demandeur: "Julie Bremond" });
+  });
+
+  it("tout est donné → le serveur appelle creer_ticket au lieu de redemander", () => {
+    const review = reviewTicketingReply({
+      content: "Pour créer le ticket, donne-moi un titre court, la description du problème et le service destinataire.",
+      executed: [],
+      messages: [
+        {
+          role: "user",
+          content: "Créé moi un nouveau ticket. titre : pb vpn Julien. description : problème vpn. affectation: service informatique",
+        },
+      ],
+    });
+    expect(review.call).toEqual({
+      name: "creer_ticket",
+      args: { titre: "pb vpn Julien", description: "problème vpn", service: "informatique" },
+    });
+  });
+
+  it("champs donnés sur plusieurs messages, en réponse à la question de création", () => {
+    const review = reviewTicketingReply({
+      content: "Pourrais-tu préciser le problème ?",
+      executed: [],
+      messages: [
+        { role: "user", content: "crée moi un ticket pour le vpn de Julien" },
+        { role: "assistant", content: "Pour créer le ticket, il me manque la description du problème et le service destinataire." },
+        { role: "user", content: "titre : problème de connexion vpn. description : pareil. service : informatique" },
+      ],
+    });
+    expect(review.call?.args).toMatchObject({
+      titre: "problème de connexion vpn",
+      description: "problème de connexion vpn",
+      service: "informatique",
+    });
+  });
+
+  it("il manque une information → ne redemande que celle-là", () => {
+    const review = reviewTicketingReply({
+      content: "D'accord.",
+      executed: [],
+      messages: [{ role: "user", content: "Crée moi un ticket. titre : pb vpn. service : informatique" }],
+    });
+    expect(review.fallback).toBe("Pour créer le ticket, il me manque la description du problème.");
   });
 });

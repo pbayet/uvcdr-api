@@ -48,11 +48,26 @@ import { chatCompletion } from "./ai.service.js";
    - résultats sérialisés et tronqués (MAX_TOOL_RESULT_CHARS) ;
    - une erreur d'outil est loguée et renvoyée au modèle sous forme de
      message neutre, sans détail technique ;
-   - le signal d'annulation est vérifié avant chaque appel.
+   - le signal d'annulation est vérifié avant chaque appel ;
+   - l'historique envoyé au modèle est limité aux messages les plus récents
+     (MAX_HISTORY_CHARS) : une longue conversation remplirait la fenêtre de
+     contexte du modèle, qui perdrait alors son prompt système et ses outils ;
+   - une réponse coupée par le modèle (contexte plein) est signalée à
+     l'utilisateur au lieu d'être rendue telle quelle.
 ═══════════════════════════════════════════════════════════════ */
 
 const MAX_TURNS = 5;
 const MAX_TOOL_RESULT_CHARS = 8000;
+/**
+ * Taille max (caractères) de l'historique envoyé au modèle, dernier message
+ * compris : ~5000 tokens, à côté du prompt système, des outils et de leurs
+ * résultats (cf. AI_NUM_CTX, core/services/ai.service.js).
+ */
+export const MAX_HISTORY_CHARS = 16_000;
+
+const TRUNCATED_NOTICE =
+  "\n\n_(Réponse interrompue : la conversation est devenue trop longue. Ouvre une nouvelle conversation pour continuer.)_";
+
 /** Relances du modèle demandées par reviewReply, par requête. */
 const MAX_REVIEWS = 1;
 
@@ -82,6 +97,24 @@ export function serializeToolResult(result) {
   }
   if (text.length <= MAX_TOOL_RESULT_CHARS) return text;
   return `${text.slice(0, MAX_TOOL_RESULT_CHARS)}… [résultat tronqué : demande une recherche plus précise]`;
+}
+
+/**
+ * Garde les messages les plus récents dans la limite de `maxChars` (le
+ * dernier, la question en cours, est toujours gardé). La conversation
+ * envoyée commence toujours par un message de l'utilisateur.
+ */
+export function trimHistory(messages = [], maxChars = MAX_HISTORY_CHARS) {
+  const kept = [];
+  let total = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const size = String(messages[i]?.content ?? "").length;
+    if (kept.length && total + size > maxChars) break;
+    kept.unshift(messages[i]);
+    total += size;
+  }
+  while (kept.length > 1 && kept[0].role !== "user") kept.shift();
+  return kept;
 }
 
 /** Arguments JSON envoyés par le modèle ("" ou absent = aucun argument). */
@@ -210,7 +243,7 @@ export async function runAssistant({
 
   const conversation = [
     { role: "system", content: systemPrompt },
-    ...messages.map(({ role, content }) => ({ role, content })),
+    ...trimHistory(messages).map(({ role, content }) => ({ role, content })),
   ];
 
   for (let turn = 1; turn <= MAX_TURNS; turn++) {
@@ -283,7 +316,11 @@ export async function runAssistant({
           }
         }
       }
-      if (reply.content) return result(reply.content);
+      if (reply.content) {
+        return result(
+          reply.truncated ? `${reply.content}${TRUNCATED_NOTICE}` : reply.content,
+        );
+      }
       // Action demandée mais aucun texte : réponse minimale plutôt qu'une
       // erreur (l'action, elle, a bien été vérifiée par l'outil).
       if (actions.size) return result("C'est fait.");

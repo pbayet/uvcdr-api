@@ -16,9 +16,18 @@ import { logger } from "../../config/logger.config.js";
      AI_MODEL     ex : ministral-3:8b
      AI_TIMEOUT_MS (optionnel, défaut 180000 : un modèle 8B met plus d'une
                    minute à rédiger une réponse en liste)
+     AI_NUM_CTX    (optionnel, défaut 16384) fenêtre de contexte demandée à
+                   Ollama (options.num_ctx). Sans elle, Ollama garde sa
+                   valeur par défaut (2048 tokens) et COUPE le début de la
+                   conversation : le prompt système et les outils de
+                   l'assistant (~7000 tokens) disparaissent, le modèle
+                   n'appelle plus les outils, invente des tickets et ses
+                   réponses s'arrêtent au milieu d'une phrase. 0 = ne rien
+                   envoyer (valeur réglée dans Open WebUI).
 ═══════════════════════════════════════════════════════════════ */
 
 const DEFAULT_TIMEOUT_MS = 180_000;
+const DEFAULT_NUM_CTX = 16_384;
 
 /**
  * Appel d'outil demandé par le modèle (format OpenAI).
@@ -49,7 +58,12 @@ function getConfig() {
   if (!url || !key || !model) throw new Error("AI_NOT_CONFIGURED");
 
   const timeout = Number(process.env.AI_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
-  return { url, key, model, timeout };
+  const rawCtx = process.env.AI_NUM_CTX?.trim();
+  const numCtx =
+    rawCtx === undefined || rawCtx === ""
+      ? DEFAULT_NUM_CTX
+      : Math.max(0, Math.trunc(Number(rawCtx) || 0));
+  return { url, key, model, timeout, numCtx };
 }
 
 /**
@@ -64,10 +78,10 @@ function getConfig() {
  * @param {AiMessage[]} options.messages Conversation (system / user / assistant / tool).
  * @param {AiToolDefinition[]} [options.tools] Outils proposés au modèle (format OpenAI).
  * @param {AbortSignal} [options.signal] Annulation (ex : client déconnecté).
- * @returns {Promise<{ role: "assistant", content: string | null, tool_calls?: AiToolCall[] }>}
+ * @returns {Promise<{ role: "assistant", content: string | null, tool_calls?: AiToolCall[], truncated?: true }>}
  */
 export async function chatCompletion({ messages, tools, signal }) {
-  const { url, key, model, timeout } = getConfig();
+  const { url, key, model, timeout, numCtx } = getConfig();
 
   const timeoutSignal = AbortSignal.timeout(timeout);
   const combined = signal
@@ -86,6 +100,7 @@ export async function chatCompletion({ messages, tools, signal }) {
         model,
         messages,
         stream: false,
+        ...(numCtx ? { options: { num_ctx: numCtx } } : {}),
         ...(tools?.length ? { tools, tool_choice: "auto" } : {}),
       }),
       signal: combined,
@@ -125,6 +140,15 @@ export async function chatCompletion({ messages, tools, signal }) {
     ? message.tool_calls.filter((call) => call?.function?.name)
     : [];
 
+  // Réponse coupée : contexte plein (num_ctx trop petit) ou limite de
+  // tokens atteinte. Journalisé pour pouvoir ajuster AI_NUM_CTX.
+  const finishReason = payload?.choices?.[0]?.finish_reason ?? null;
+  if (finishReason === "length") {
+    logger.warn(
+      `[AI] Réponse du modèle tronquée (finish_reason=length, ${payload?.usage?.prompt_tokens ?? "?"} tokens en entrée, num_ctx=${numCtx || "défaut serveur"}).`,
+    );
+  }
+
   if (!content && !toolCalls.length) {
     logger.error("[AI] Réponse du modèle vide ou au format inattendu.");
     throw new Error("AI_UNAVAILABLE");
@@ -134,5 +158,6 @@ export async function chatCompletion({ messages, tools, signal }) {
     role: "assistant",
     content,
     ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+    ...(finishReason === "length" ? { truncated: true } : {}),
   };
 }

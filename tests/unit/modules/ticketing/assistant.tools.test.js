@@ -221,6 +221,29 @@ describe("assistant ticketing :: creer_ticket", () => {
     });
   });
 
+  it("« mon service » : service dont l'utilisateur est membre", async () => {
+    const result = await tool("creer_ticket").run(
+      { ...args, service: "mon service" },
+      {
+        user: newUser(9),
+        addAction: vi.fn(),
+        messages: [{ role: "user", content: "crée un ticket pour mon service" }],
+      },
+    );
+    expect(result).toMatchObject({ cree: false, a_confirmer: true });
+    expect(result.recapitulatif.service).toBe("Informatique");
+  });
+
+  it("« mon service » sans être membre d'un service : question, rien n'est créé", async () => {
+    const result = await tool("creer_ticket").run(
+      { ...args, service: "mon service" },
+      { user: newUser(42), addAction: vi.fn(), messages: [] },
+    );
+    expect(result.cree).toBe(false);
+    expect(result.message).toMatch(/aucun service/);
+    expect(createTicketAs).not.toHaveBeenCalled();
+  });
+
   it("service inconnu : liste des services, rien n'est créé", async () => {
     const result = await tool("creer_ticket").run(
       { ...args, service: "Compta" },
@@ -287,16 +310,39 @@ describe("assistant ticketing :: deplacer_ticket", () => {
       deplace: false,
       deplacements_possibles: ["Clôturé"],
     });
-    expect(await run({ numero: "INF/000123/00001", statut: "clôturé" }, newUser(5))).toMatchObject({
-      deplace: true,
-    });
+    expect(
+      await run({ numero: "INF/000123/00001", statut: "clôturé" }, newUser(5), [
+        { role: "user", content: "clôture-le" },
+      ]),
+    ).toMatchObject({ deplace: true });
   });
 
   it("mise en attente sans commentaire : commentaire demandé", async () => {
     services.getTicket.mockResolvedValue([ticketRow({ MYSRV: 1 })]);
-    const result = await run({ numero: "INF/000123/00001", statut: "en attente" });
+    const result = await run({ numero: "INF/000123/00001", statut: "en attente" }, newUser(9), [
+      { role: "user", content: "mets-le en attente" },
+    ]);
     expect(result).toMatchObject({ deplace: false, commentaire_requis: true });
     expect(updateTicketAs).not.toHaveBeenCalled();
+  });
+
+  it("statut que l'utilisateur n'a pas demandé : refus, aucune écriture (cas réel)", async () => {
+    services.getTicket.mockResolvedValue([ticketRow({ MYSRV: 1 })]);
+    const result = await run({ numero: "INF/000123/00001", statut: "en cours" }, newUser(9), [
+      { role: "user", content: "Comme tu n'as pas rajouté Julie, elle n'a pas reçu le mail de création du ticket." },
+    ]);
+    expect(result).toMatchObject({ deplace: false, non_demande: true });
+    expect(updateTicketAs).not.toHaveBeenCalled();
+  });
+
+  it("« oui » à une proposition de l'assistant qui nommait le statut : déplacement", async () => {
+    services.getTicket.mockResolvedValue([ticketRow({ MYSRV: 1 })]);
+    updateTicketAs.mockResolvedValue({ STS: { NAME: "En cours" } });
+    const result = await run({ numero: "INF/000123/00001", statut: "en cours" }, newUser(9), [
+      { role: "assistant", content: "Je passe INF/000123/00001 en « En cours » ?" },
+      { role: "user", content: "oui" },
+    ]);
+    expect(result).toMatchObject({ deplace: true });
   });
 
   it("ticket inaccessible : introuvable", async () => {

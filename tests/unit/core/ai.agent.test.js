@@ -6,7 +6,7 @@ vi.mock("../../../core/services/ai.service.js", () => ({
 }));
 
 const { chatCompletion } = await import("../../../core/services/ai.service.js");
-const { runAssistant, serializeToolResult } = await import(
+const { runAssistant, serializeToolResult, trimHistory } = await import(
   "../../../core/services/ai.agent.js"
 );
 
@@ -249,5 +249,44 @@ describe("core/services/ai.agent :: serializeToolResult", () => {
     const text = serializeToolResult({ data: "x".repeat(20_000) });
     expect(text.length).toBeLessThan(8200);
     expect(text).toContain("résultat tronqué");
+  });
+});
+
+describe("core/services/ai.agent :: contexte du modèle", () => {
+  beforeEach(() => {
+    chatCompletion.mockReset();
+  });
+
+  it("trimHistory garde les messages récents, commence par l'utilisateur", () => {
+    const history = [
+      { role: "user", content: "a".repeat(50) },
+      { role: "assistant", content: "b".repeat(50) },
+      { role: "user", content: "c".repeat(50) },
+      { role: "assistant", content: "d".repeat(50) },
+      { role: "user", content: "question" },
+    ];
+    const kept = trimHistory(history, 120);
+    expect(kept.map((m) => m.content[0])).toEqual(["c", "d", "q"]);
+    expect(trimHistory([{ role: "user", content: "x".repeat(500) }], 10)).toHaveLength(1);
+  });
+
+  it("n'envoie au modèle que l'historique récent", async () => {
+    chatCompletion.mockResolvedValueOnce({ role: "assistant", content: "ok" });
+    const long = Array.from({ length: 40 }, (_, i) => ({
+      role: i % 2 ? "assistant" : "user",
+      content: `${i} `.padEnd(1000, "x"),
+    }));
+    await runAssistant({ module: makeModule(), user: {}, messages: [...long, { role: "user", content: "fin" }] });
+    const sent = chatCompletion.mock.calls[0][0].messages;
+    expect(sent.at(-1).content).toBe("fin");
+    expect(sent.length).toBeLessThan(long.length);
+    expect(sent[1].role).toBe("user");
+  });
+
+  it("réponse coupée par le modèle : signalée à l'utilisateur", async () => {
+    chatCompletion.mockResolvedValueOnce({ role: "assistant", content: "Avec", truncated: true });
+    const { content } = await runAssistant({ module: makeModule(), user: {}, messages });
+    expect(content).toMatch(/^Avec/);
+    expect(content).toMatch(/Réponse interrompue/);
   });
 });

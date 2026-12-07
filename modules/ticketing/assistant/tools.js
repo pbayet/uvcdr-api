@@ -356,6 +356,50 @@ export function isConfirmedCreation(messages = [], titre = "") {
 }
 
 /* ─────────────────────────────────────────────
+   Changement de statut demandé par l'utilisateur
+───────────────────────────────────────────── */
+
+/** « mon service », « notre équipe »… (texte « loose », minuscules). */
+export const OWN_SERVICE = /^(mon|notre|ma) (service|equipe)$/;
+
+/** Façons de nommer chaque statut (texte « loose », minuscules). */
+const STATUS_WORDS = {
+  NEW: /\bnouveau\b/,
+  INPR: /\ben cours\b|\bencours\b|\bprendre en charge\b|\bpris en charge\b/,
+  WAIT: /\battente\b/,
+  RSLV: /\bresolu|\bresoudre\b/,
+  CLSD: /\bclotur|\bclos\b|\bfermer?\b/,
+  CNCL: /\bannul/,
+};
+
+/** Le texte nomme-t-il ce statut (par son nom, son code ou un synonyme) ? */
+export function mentionsStatus(text, status) {
+  const loose = looseText(text).toLowerCase();
+  if (!loose || !status) return false;
+  const name = looseText(status.NAME).toLowerCase();
+  return (
+    (name && new RegExp(`\\b${name}\\b`).test(loose)) ||
+    Boolean(STATUS_WORDS[status.CODE]?.test(loose))
+  );
+}
+
+/**
+ * L'utilisateur a-t-il demandé de passer un ticket à ce statut ? Le modèle
+ * déplace parfois un ticket de lui-même (ex. « En cours » alors qu'on lui
+ * parlait de copie) : on n'accepte que si le DERNIER message de
+ * l'utilisateur nomme le statut cible, ou s'il approuve (« oui ») une
+ * réponse de l'assistant qui le nommait, ou s'il donne le commentaire de
+ * mise en attente que l'assistant vient de lui demander.
+ */
+export function userRequestedStatus(messages = [], status) {
+  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content;
+  if (mentionsStatus(lastUser, status)) return true;
+  const lastReply = [...messages].reverse().find((m) => m.role === "assistant")?.content;
+  if (!mentionsStatus(lastReply, status)) return false;
+  return isAffirmative(lastUser) || status.CODE === WAIT_CODE;
+}
+
+/* ─────────────────────────────────────────────
    Outils — lecture
 ───────────────────────────────────────────── */
 
@@ -686,7 +730,11 @@ const creerTicket = {
     properties: {
       titre: { type: "string", description: "Titre court du ticket (255 caractères max)." },
       description: { type: "string", description: "Description de la demande ou du problème." },
-      service: { type: "string", description: "Nom du service destinataire (cf. liste des services)." },
+      service: {
+        type: "string",
+        description:
+          "Nom du service destinataire (cf. liste des services), ou « mon service » si l'utilisateur le dit.",
+      },
       priorite: { type: "string", description: "Priorité (nom, cf. liste des priorités). Facultatif." },
       demandeur: {
         type: "string",
@@ -726,12 +774,25 @@ const creerTicket = {
     const { titre, description, service, priorite } = args;
     const lookups = await loadLookups(user);
 
-    const srv = pickOne(service, lookups.services, (s) => [s.NAME]);
+    // « mon service » : le service dont l'utilisateur est membre, s'il n'y
+    // en a qu'un.
+    const own = OWN_SERVICE.test(looseText(service).toLowerCase())
+      ? myServices(user, lookups)
+      : null;
+    const srv = own
+      ? own.length === 1
+        ? own[0]
+        : null
+      : pickOne(service, lookups.services, (s) => [s.NAME]);
     if (!srv) {
       return {
         cree: false,
-        message: `Service « ${service} » inconnu ou ambigu : demande à l'utilisateur de choisir dans la liste.`,
-        services: lookups.services.map((s) => s.NAME),
+        message: own
+          ? own.length
+            ? "L'utilisateur est membre de plusieurs services : demande-lui lequel."
+            : "L'utilisateur n'est membre d'aucun service : demande-lui à quel service adresser le ticket."
+          : `Service « ${service} » inconnu ou ambigu : demande à l'utilisateur de choisir dans la liste.`,
+        services: (own?.length ? own : lookups.services).map((s) => s.NAME),
       };
     }
 
@@ -946,6 +1007,16 @@ const deplacerTicket = {
         deplace: false,
         message: `Statut « ${args.statut} » inconnu ou ambigu.`,
         statuts_possibles: statuses.map((s) => s.NAME),
+      };
+    }
+
+    if (!userRequestedStatus(messages, target)) {
+      return {
+        deplace: false,
+        non_demande: true,
+        numero: ticket.TCKCOD,
+        statut_actuel: ticket.STS?.NAME,
+        message: `L'utilisateur n'a pas demandé de passer ce ticket en « ${target.NAME} » : ne change pas le statut. Si tu penses que c'est utile, demande-lui d'abord sa permission ; sinon réponds à sa vraie demande.`,
       };
     }
 
