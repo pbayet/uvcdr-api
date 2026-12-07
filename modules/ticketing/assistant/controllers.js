@@ -4,6 +4,7 @@ import { runAssistant } from "../../../core/services/ai.agent.js";
 import * as v from "../validators.js";
 import { ticketingAssistant, buildTicketingUser } from "./index.js";
 import { ticketingHistory, getHistoryOwner } from "./history.js";
+import * as aiAccess from "../../../core/services/ai.access.js";
 
 /* ─────────────────────────────────────────────
    Assistant IA Unisson — Controllers (POST /ticketing/assistant/chat,
@@ -12,28 +13,24 @@ import { ticketingHistory, getHistoryOwner } from "./history.js";
    Même fonctionnement que l'assistant FSA (modules/fsa/controllers.js) :
    boucle générique core/services/ai.agent.js + module Ticketing
    (./index.js, ./tools.js), avec les droits de l'utilisateur du JWT.
-   Réservé aux DEV tant que l'assistant est en test, comme côté front
+   Réservé aux utilisateurs ayant un droit sur l'application Unisson (UNS)
+   dans users-manager (core/services/ai.access.js), comme côté front
    (TicketingAssistant.tsx), et aux jetons émis pour l'application
-   Ticketing (authVerifyMiddleware ne contrôle pas l'application).
+   Ticketing.
 
    Fichier séparé de ../controllers.js : les outils (./tools.js) importent
    createTicketAs / updateTicketAs de ../controllers.js ; garder la partie
    assistant ici évite un import circulaire.
 ───────────────────────────────────────────── */
-const ASSISTANT_PERMS = ["DEV"];
 const ASSISTANT_APPCODE = "TCK";
 
-function assertAssistantAccess(req) {
-  const permission = String(req?.payload?.permission ?? "").toUpperCase();
-  if (
-    !ASSISTANT_PERMS.includes(permission) ||
-    req?.payload?.application !== ASSISTANT_APPCODE
-  )
-    throw new Error("ACCESS_DENIED_WO_LOGOUT");
+/** GET /ticketing/assistant/access — l'application affiche-t-elle l'assistant ? */
+export async function getAssistantAccess(req) {
+  return aiAccess.getAssistantAccessForApp(req, ASSISTANT_APPCODE);
 }
 
 export async function postAssistantChat(req, signal) {
-  assertAssistantAccess(req);
+  const access = await aiAccess.assertAssistantAccess(req, ASSISTANT_APPCODE);
 
   const { conversationId, message, history, instructions, pageContext } =
     v.assistantChatSchema.parse(
@@ -43,7 +40,7 @@ export async function postAssistantChat(req, signal) {
 
   const { content, actions } = await runAssistant({
     module: ticketingAssistant,
-    user: buildTicketingUser(req.payload),
+    user: { ...buildTicketingUser(req.payload), assistantAccess: access },
     messages: [...history, { role: "user", content: message }],
     pageContext,
     instructions,
@@ -86,14 +83,14 @@ async function getConversationParams(req) {
 }
 
 export async function getAssistantConversations(req) {
-  assertAssistantAccess(req);
+  await aiAccess.assertAssistantAccess(req, ASSISTANT_APPCODE);
   const USRID = getHistoryOwner(req.payload);
   if (!USRID) return [];
   return ticketingHistory.listConversations(USRID);
 }
 
 export async function getAssistantConversation(req) {
-  assertAssistantAccess(req);
+  await aiAccess.assertAssistantAccess(req, ASSISTANT_APPCODE);
   const { id } = await getConversationParams(req);
   const USRID = getHistoryOwner(req.payload);
   if (!USRID) throw new Error("AI_CONVERSATION_NOT_FOUND");
@@ -101,7 +98,7 @@ export async function getAssistantConversation(req) {
 }
 
 export async function deleteAssistantConversation(req) {
-  assertAssistantAccess(req);
+  await aiAccess.assertAssistantAccess(req, ASSISTANT_APPCODE);
   const { id } = await getConversationParams(req);
   const USRID = getHistoryOwner(req.payload);
   if (!USRID) throw new Error("AI_CONVERSATION_NOT_FOUND");

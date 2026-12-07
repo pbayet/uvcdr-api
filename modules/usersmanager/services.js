@@ -2,6 +2,7 @@ import sql from "mssql";
 import { runQuery } from "../../core/utils/db.utils.js";
 import { truncate } from "../../core/utils/functions.utils.js";
 import { notifyActivityLogged } from "./activityRealtime.js";
+import { logger } from "../../config/logger.config.js";
 
 /**
  * Périmètre étendu par rapport à la version initiale de V1.1.0 : les écrans
@@ -73,14 +74,14 @@ export async function getApplications(APPID = undefined) {
       ? `
     SELECT
       APPID, APPNAM, APPDES, LOGLNK, APPLNK, ACTIVE,
-      CREDAT, UPDDAT, CREUSR, UPDUSR, DOCLNK, IMGLNK, APPCOD, MNTCE
+      CREDAT, UPDDAT, CREUSR, UPDUSR, DOCLNK, IMGLNK, APPCOD, MNTCE, APPTYP
     FROM APPLICATIONS
     WHERE APPID = @APPID
     `
       : `
     SELECT
       APPID, APPNAM, APPDES, LOGLNK, APPLNK, ACTIVE,
-      CREDAT, UPDDAT, CREUSR, UPDUSR, DOCLNK, IMGLNK, APPCOD, MNTCE
+      CREDAT, UPDDAT, CREUSR, UPDUSR, DOCLNK, IMGLNK, APPCOD, MNTCE, APPTYP
     FROM APPLICATIONS
     `,
     inputs: { APPID: { type: sql.Int, value: APPID } },
@@ -88,6 +89,26 @@ export async function getApplications(APPID = undefined) {
   });
 
   return result.recordset;
+}
+
+/**
+ * Codes des applications de type SERVICE (droits seulement, jamais listées
+ * à l'accueil). Tableau vide si la colonne APPTYP n'existe pas encore
+ * (script sql/APPLICATIONS_APPTYP_UNISSON.sql pas encore passé).
+ */
+export async function getServiceAppCodes() {
+  try {
+    const result = await runQuery({
+      moduleUrl: import.meta.url,
+      query: `SELECT APPCOD FROM APPLICATIONS WHERE APPTYP = 'SERVICE'`,
+    });
+    return (result?.recordset ?? []).map((r) => r.APPCOD);
+  } catch (err) {
+    logger.warn(
+      `[usersmanager] Types d'application illisibles (APPTYP) : ${err?.message ?? err}`,
+    );
+    return [];
+  }
 }
 
 export async function getApplicationCurrentVersion(APPCOD) {
@@ -110,10 +131,17 @@ export async function getApplicationCurrentVersion(APPCOD) {
  * de l'utilisateur, la meilleure (plus haut niveau) permission par
  * application. Porté tel quel depuis V1.0.0.
  */
-export async function getHomeApplications(user) {
+/**
+ * Applications de l'accueil (portail, « Changer d'application ») : celles
+ * sur lesquelles l'utilisateur a un droit, hors `excludeAppCodes` (services).
+ */
+export async function getHomeApplications(user, excludeAppCodes = []) {
   if (!user) throw new Error("USER_NOT_FOUND");
 
-  const permissions = Array.isArray(user.PERMISSIONS) ? user.PERMISSIONS : [];
+  const excluded = new Set(excludeAppCodes);
+  const permissions = (
+    Array.isArray(user.PERMISSIONS) ? user.PERMISSIONS : []
+  ).filter((perm) => !excluded.has(perm.APPCOD));
 
   const appMap = new Map();
 
@@ -1002,6 +1030,7 @@ export async function upsertApplication(
   IMGLNK,
   ACTIVE,
   MNTCE,
+  APPTYP,
 ) {
   const result = await runQuery({
     moduleUrl: import.meta.url,
@@ -1020,6 +1049,7 @@ export async function upsertApplication(
            A.IMGLNK = @IMGLNK,
            A.ACTIVE = @ACTIVE,
            A.MNTCE  = @MNTCE,
+           A.APPTYP = ISNULL(@APPTYP, A.APPTYP),
            A.UPDDAT = SYSDATETIME(),
            A.UPDUSR = @USRID
     OUTPUT INSERTED.APPID INTO @Result
@@ -1029,9 +1059,9 @@ export async function upsertApplication(
     IF @@ROWCOUNT = 0
     BEGIN
         INSERT INTO APPLICATIONS
-        ([APPCOD],[APPNAM],[APPDES],[LOGLNK],[APPLNK],[ACTIVE],[CREDAT],[UPDDAT],[CREUSR],[UPDUSR],[DOCLNK],[IMGLNK],[MNTCE])
+        ([APPCOD],[APPNAM],[APPDES],[LOGLNK],[APPLNK],[ACTIVE],[CREDAT],[UPDDAT],[CREUSR],[UPDUSR],[DOCLNK],[IMGLNK],[MNTCE],[APPTYP])
         OUTPUT INSERTED.APPID INTO @Result
-        VALUES (@APPCOD, @APPNAM, @APPDES, @LOGLNK, @APPLNK, @ACTIVE, SYSDATETIME(), SYSDATETIME(), @USRID, @USRID, @DOCLNK, @IMGLNK, @MNTCE);
+        VALUES (@APPCOD, @APPNAM, @APPDES, @LOGLNK, @APPLNK, @ACTIVE, SYSDATETIME(), SYSDATETIME(), @USRID, @USRID, @DOCLNK, @IMGLNK, @MNTCE, ISNULL(@APPTYP, 'APP'));
     END;
 
     SELECT APPID FROM @Result;
@@ -1048,6 +1078,7 @@ export async function upsertApplication(
       IMGLNK: { type: sql.NVarChar(500), value: IMGLNK },
       ACTIVE: { type: sql.Bit, value: ACTIVE },
       MNTCE: { type: sql.Bit, value: MNTCE },
+      APPTYP: { type: sql.VarChar(10), value: APPTYP ?? null },
     },
   });
 

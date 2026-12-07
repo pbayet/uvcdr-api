@@ -549,6 +549,22 @@ router.post(
 );
 
 /* ─────────────────────────────────────────────
+   Assistant IA Unisson — droit d'accès de l'utilisateur (application
+   Unisson dans users-manager) : { ACCESS: { PRMNAM, PRMLVL } | null }.
+───────────────────────────────────────────── */
+router.get(
+  "/assistant/access",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.getAssistantAccess(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/* ─────────────────────────────────────────────
    Assistant IA Unisson — historique des conversations de l'utilisateur
    (adaptateur `history` d'AiChat, cf. FsaAssistant.tsx).
 ───────────────────────────────────────────── */
