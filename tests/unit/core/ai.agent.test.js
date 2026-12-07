@@ -11,7 +11,7 @@ const {
   serializeToolResult,
   trimHistory,
   retryMessage,
-  pendingConfirmationText,
+  directReplyText,
 } = await import(
   "../../../core/services/ai.agent.js"
 );
@@ -254,7 +254,7 @@ describe("core/services/ai.agent :: reviewReply (garde-fou du module)", () => {
   });
 });
 
-describe("core/services/ai.agent :: récapitulatif à confirmer", () => {
+describe("core/services/ai.agent :: texte fourni par l'outil", () => {
   beforeEach(() => {
     chatCompletion.mockReset();
   });
@@ -298,15 +298,48 @@ describe("core/services/ai.agent :: récapitulatif à confirmer", () => {
     expect(chatCompletion).toHaveBeenCalledTimes(2);
   });
 
-  it("pendingConfirmationText : tous les appels du tour doivent être des récapitulatifs", () => {
+  it("directReplyText : tous les appels du tour doivent fournir un texte", () => {
     const recap = { result: { a_confirmer: true, texte_a_afficher: "A" } };
+    const done = { result: { cree: true, texte_a_afficher: "B" } };
     const other = { result: { cree: true } };
-    expect(pendingConfirmationText([recap], 1)).toBe("A");
-    expect(pendingConfirmationText([recap, recap], 2)).toBe("A\n\nA");
-    expect(pendingConfirmationText([recap, other], 2)).toBeNull();
+    expect(directReplyText([recap], 1)).toBe("A");
+    expect(directReplyText([recap, done], 2)).toBe("A\n\nB");
+    expect(directReplyText([recap, other], 2)).toBeNull();
     // Un appel en échec (non enregistré) : on laisse le modèle répondre.
-    expect(pendingConfirmationText([recap], 2)).toBeNull();
-    expect(pendingConfirmationText([], 0)).toBeNull();
+    expect(directReplyText([recap], 2)).toBeNull();
+    expect(directReplyText([], 0)).toBeNull();
+  });
+
+  it("beforeModel : outil appelé sans aucun appel au modèle", async () => {
+    const module = makeModule(pending);
+    module.beforeModel = vi.fn(() => ({ call: { name: "echo", args: { texte: "oui" } } }));
+
+    const { content } = await runAssistant({ module, user: {}, messages });
+
+    expect(content).toBe(RECAP);
+    expect(chatCompletion).not.toHaveBeenCalled();
+    expect(pending).toHaveBeenCalledWith({ texte: "oui" }, expect.anything());
+  });
+
+  it("beforeModel : sans texte de l'outil, le modèle répond avec le résultat", async () => {
+    const module = makeModule();
+    module.beforeModel = vi.fn(() => ({ call: { name: "echo", args: { texte: "abc" } } }));
+    chatCompletion.mockResolvedValueOnce({ role: "assistant", content: "Écho : abc." });
+
+    const { content } = await runAssistant({ module, user: {}, messages });
+
+    expect(content).toBe("Écho : abc.");
+    const sent = chatCompletion.mock.calls[0][0].messages;
+    expect(JSON.parse(sent.find((m) => m.role === "tool").content)).toEqual({ texte: "abc" });
+  });
+
+  it("beforeModel : outil masqué par canUse ignoré", async () => {
+    const module = makeModule();
+    module.beforeModel = vi.fn(() => ({ call: { name: "reserve", args: {} } }));
+    chatCompletion.mockResolvedValueOnce({ role: "assistant", content: "Salut" });
+
+    expect((await runAssistant({ module, user: {}, messages })).content).toBe("Salut");
+    expect(module.tools[1].run).not.toHaveBeenCalled();
   });
 });
 

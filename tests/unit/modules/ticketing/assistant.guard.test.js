@@ -6,7 +6,14 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("../../../../modules/ticketing/services.js", () => ({}));
 vi.mock("../../../../modules/ticketing/controllers.js", () => ({}));
 
-const { reviewTicketingReply, parseCreationRequest, parseCreationRecap, draftFromRequest } = await import(
+const {
+  reviewTicketingReply,
+  parseCreationRequest,
+  parseCreationRecap,
+  draftFromRequest,
+  ticketingCallBeforeModel,
+  isPlainConfirmation,
+} = await import(
   "../../../../modules/ticketing/assistant/guard.js"
 );
 
@@ -528,5 +535,58 @@ describe("assistant ticketing :: titre et description à rédiger, service donn�
     expect(draft.titre.length).toBeLessThanOrEqual(81);
     expect(draft.titre.endsWith("…")).toBe(true);
     expect(draft.description).toMatch(/^La machine à café/);
+  });
+});
+
+describe("assistant ticketing :: ticketingCallBeforeModel (« oui » sans le modèle)", () => {
+  const toolRecap =
+    "Je vais créer ce ticket :\n- Titre : « Écran noir »\n- Service : Informatique\n- En copie : Bruno Martin\n- Description : L'écran reste noir.\n\nJe le crée ? Réponds « oui » pour confirmer.";
+  const editRecap =
+    "Je vais modifier le ticket INF/000200/00009 (« Écran noir ») :\n- Priorité : Basse → Haute\n\nJe fais ces modifications ? Réponds « oui » pour confirmer.";
+  const conv = (assistant, user) => [
+    { role: "user", content: "Crée un ticket" },
+    { role: "assistant", content: assistant },
+    { role: "user", content: user },
+  ];
+
+  it("« oui » à un récapitulatif de création → creer_ticket avec ses valeurs", () => {
+    expect(ticketingCallBeforeModel({ messages: conv(toolRecap, "oui") })).toEqual({
+      call: {
+        name: "creer_ticket",
+        args: {
+          titre: "Écran noir",
+          service: "Informatique",
+          description: "L'écran reste noir.",
+          en_copie: ["Bruno Martin"],
+        },
+      },
+    });
+  });
+
+  it("« oui » à un récapitulatif de modification → modifier_ticket", () => {
+    const early = ticketingCallBeforeModel({ messages: conv(editRecap, "ok vas-y") });
+    expect(early?.call.name).toBe("modifier_ticket");
+    expect(early?.call.args).toMatchObject({ numero: "INF/000200/00009", priorite: "Haute" });
+  });
+
+  it("confirmation avec réserve, autre question ou récapitulatif illisible → le modèle décide", () => {
+    expect(ticketingCallBeforeModel({ messages: conv(toolRecap, "oui mais change le titre") })).toBeNull();
+    expect(ticketingCallBeforeModel({ messages: conv(toolRecap, "quels sont mes tickets ?") })).toBeNull();
+    expect(ticketingCallBeforeModel({ messages: conv("Voici ce que je propose. Ça te va ?", "oui") })).toBeNull();
+    // Récapitulatif rédigé par le modèle, sans service : rien à relire.
+    expect(
+      ticketingCallBeforeModel({
+        messages: conv("**Titre** : [TEST] API\n**Description** : Test.\nSouhaites-tu que je crée ce ticket ?", "oui"),
+      }),
+    ).toBeNull();
+    expect(ticketingCallBeforeModel({ messages: [{ role: "user", content: "oui" }] })).toBeNull();
+  });
+
+  it("isPlainConfirmation", () => {
+    expect(isPlainConfirmation("Oui")).toBe(true);
+    expect(isPlainConfirmation("je confirme")).toBe(true);
+    expect(isPlainConfirmation("oui, mais pas en copie")).toBe(false);
+    expect(isPlainConfirmation("ok mais ajoute Paul en copie stp")).toBe(false);
+    expect(isPlainConfirmation("non")).toBe(false);
   });
 });

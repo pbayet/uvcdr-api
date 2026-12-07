@@ -928,6 +928,7 @@ const creerTicket = {
         deja_cree: true,
         numero: duplicate.TCKCOD,
         message: `Ce ticket a déjà été créé (${duplicate.TCKCOD}) : ne le recrée pas.`,
+        texte_a_afficher: `Ce ticket a déjà été créé : **${duplicate.TCKCOD}**. Je ne le recrée pas.`,
       };
     }
 
@@ -964,6 +965,9 @@ const creerTicket = {
       service: created.SRV?.NAME ?? srv.NAME,
       statut: created.STS?.NAME,
       message: `Le ticket est créé${visible ? " et s'ouvre à l'écran" : ""} ; les membres du service sont prévenus par email. Réponds en une phrase courte qui le dit, avec ce numéro, sans rien ajouter.`,
+      // Réponse affichée telle quelle, sans rappeler le modèle (cf.
+      // core/services/ai.agent.js, directReplyText).
+      texte_a_afficher: `Le ticket **${created.TCKCOD}** est créé${visible ? " et s'ouvre à l'écran" : ""}. Les membres du service ${created.SRV?.NAME ?? srv.NAME} sont prévenus par email.`,
     };
   },
 };

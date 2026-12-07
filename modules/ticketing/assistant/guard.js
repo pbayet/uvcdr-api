@@ -363,6 +363,52 @@ function lastByRole(messages, role) {
   return [...(messages ?? [])].reverse().find((m) => m.role === role)?.content;
 }
 
+/** « oui mais… », « ok, change le titre » : pas une simple confirmation. */
+const CONFIRMATION_WITH_CHANGE =
+  /\b(mais|sauf|plutot|change|changer|modifie|modifier|remplace|ajoute|retire|enleve|non|pas)\b/;
+
+/**
+ * Confirmation sans réserve (« oui », « ok vas-y », « je confirme ») : courte
+ * et sans demande de changement.
+ */
+export function isPlainConfirmation(text) {
+  const loose = looseText(text).toLowerCase().trim();
+  return (
+    isAffirmative(text) &&
+    loose.split(/\s+/).length <= 4 &&
+    !CONFIRMATION_WITH_CHANGE.test(loose)
+  );
+}
+
+/**
+ * beforeModel (cf. core/services/ai.agent.js) : « oui » à un récapitulatif
+ * de création ou de modification → le serveur appelle l'outil avec les
+ * valeurs relues dans ce récapitulatif, sans attendre le modèle. L'outil
+ * revérifie la confirmation et les droits, et renvoie le texte à afficher :
+ * la requête se fait sans aucun appel au modèle (avant : 2 appels, ~2 min,
+ * qui dépassaient le délai du reverse proxy → 502 alors que le ticket était
+ * créé). Si le récapitulatif ne se relit pas, le modèle prend la main.
+ * @returns {{ call: { name: string, args: object } } | null}
+ */
+export function ticketingCallBeforeModel({ messages = [] }) {
+  if (messages.at(-1)?.role !== "user") return null;
+  if (!isPlainConfirmation(messages.at(-1).content)) return null;
+
+  const lastReply = lastByRole(messages, "assistant");
+  if (!lastReply) return null;
+  const previousReply = looseText(lastReply).toLowerCase();
+
+  if (previousReply.includes(looseText(MODIFY_RECAP_INTRO).toLowerCase())) {
+    const args = parseModificationRecap(lastReply);
+    return args ? { call: { name: "modifier_ticket", args } } : null;
+  }
+  if (looksLikeRecap(previousReply, lastReply)) {
+    const args = parseCreationRecap(lastReply);
+    return args ? { call: { name: "creer_ticket", args } } : null;
+  }
+  return null;
+}
+
 /**
  * @param {object} options
  * @param {string} options.content Réponse proposée par le modèle.

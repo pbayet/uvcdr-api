@@ -566,6 +566,12 @@ const modifierTicket = {
       modifications: changes,
       message:
         "C'est fait (le ticket se met à jour à l'écran). Réponds en une phrase courte qui dit que le ticket a été modifié, avec ce numéro, sans rien ajouter.",
+      // Réponse affichée telle quelle, sans rappeler le modèle (cf.
+      // core/services/ai.agent.js, directReplyText).
+      texte_a_afficher: [
+        `Le ticket **${ticket.TCKCOD}** est modifié :`,
+        ...changes.map((c) => `- ${c}`),
+      ].join("\n"),
     };
   },
 };

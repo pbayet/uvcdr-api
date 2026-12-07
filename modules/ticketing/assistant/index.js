@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { logger } from "../../../config/logger.config.js";
 import { tools, loadLookups, loadTicket, allowedTargetStatuses, myServices } from "./tools.js";
 import { editTools, editableFields } from "./editTools.js";
-import { reviewTicketingReply } from "./guard.js";
+import { reviewTicketingReply, ticketingCallBeforeModel } from "./guard.js";
 
 /* ═══════════════════════════════════════════════════════════════
    Assistant IA Unisson — module Ticketing
@@ -156,6 +156,8 @@ export const ticketingAssistant = {
   buildSystemPrompt,
   // Garde-fou : action annoncée sans l'outil correspondant (cf. guard.js).
   reviewReply: reviewTicketingReply,
+  // « oui » à un récapitulatif : l'outil est appelé sans le modèle.
+  beforeModel: ticketingCallBeforeModel,
 };
 
 export default ticketingAssistant;

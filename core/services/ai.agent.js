@@ -58,13 +58,20 @@ import { chatCompletion } from "./ai.service.js";
    - une réponse coupée par le modèle (contexte plein) est signalée à
      l'utilisateur au lieu d'être rendue telle quelle.
 
-   Récapitulatif à confirmer : quand TOUS les outils d'un tour renvoient
-   { a_confirmer: true, texte_a_afficher: "..." } (ex. creer_ticket,
-   modifier_ticket avant le « oui »), ce texte est renvoyé directement, sans
-   rappeler le modèle. Le modèle n'aurait fait que le recopier (un appel de
-   plus, ~60 s pour un modèle 8B), et le garde-fou du module le remplaçait
-   de toute façon par ce texte. Sans ce raccourci, une création enchaînait
-   jusqu'à 3 appels (~3 min) et dépassait le délai du reverse proxy (502).
+   Réponse fournie par l'outil : quand TOUS les outils d'un tour renvoient
+   un `texte_a_afficher` (ex. récapitulatif à confirmer de creer_ticket ou
+   modifier_ticket, ou confirmation après le « oui »), ce texte est renvoyé
+   directement, sans rappeler le modèle. Le modèle n'aurait fait que le
+   recopier (un appel de plus, ~60 s pour un modèle 8B). Sans ce raccourci,
+   une création enchaînait jusqu'à 3 appels (~3 min) et dépassait le délai
+   du reverse proxy (502).
+
+   Et, facultatif aussi :
+     beforeModel({ messages, user, pageContext }) => null | { call: { name, args } }
+   Appel d'outil fait par le serveur AVANT le premier appel au modèle, pour
+   une demande sans ambiguïté (ex. ticketing : « oui » à un récapitulatif).
+   Si l'outil renvoie un `texte_a_afficher`, la requête se termine sans
+   aucun appel au modèle ; sinon le modèle répond avec ce résultat.
 ═══════════════════════════════════════════════════════════════ */
 
 const MAX_TURNS = 5;
@@ -95,14 +102,13 @@ export const retryMessage = (instruction) =>
 
 /**
  * Texte à afficher tel quel si toutes les entrées (outils exécutés pendant un
- * tour, autant que d'appels) sont des récapitulatifs à confirmer ; sinon null.
- * Avec plusieurs récapitulatifs, ils sont mis bout à bout.
+ * tour, autant que d'appels) portent un `texte_a_afficher` ; sinon null.
+ * Avec plusieurs textes, ils sont mis bout à bout.
  */
-export function pendingConfirmationText(entries, callCount) {
+export function directReplyText(entries, callCount) {
   if (!entries.length || entries.length !== callCount) return null;
   const texts = entries.map(({ result }) =>
-    result?.a_confirmer === true &&
-    typeof result.texte_a_afficher === "string" &&
+    typeof result?.texte_a_afficher === "string" &&
     result.texte_a_afficher.trim()
       ? result.texte_a_afficher.trim()
       : null,
@@ -293,6 +299,48 @@ export async function runAssistant({
     ...trimHistory(messages).map(({ role, content }) => ({ role, content })),
   ];
 
+  /**
+   * Appel d'outil fait par le serveur (beforeModel, garde-fou) : ajouté à la
+   * conversation comme un appel du modèle. Renvoie le texte à afficher tel
+   * quel si l'outil en fournit un (cf. directReplyText), sinon null.
+   */
+  const runServerCall = async (forced, id) => {
+    const call = {
+      id,
+      type: "function",
+      function: {
+        name: forced.name,
+        arguments: JSON.stringify(forced.args ?? {}),
+      },
+    };
+    conversation.push({ role: "assistant", content: null, tool_calls: [call] });
+    const before = executed.length;
+    const content = await executeToolCall(call, toolsByName, {
+      user,
+      signal,
+      moduleName,
+      addAction,
+      messages,
+      record,
+    });
+    conversation.push({ role: "tool", tool_call_id: call.id, content });
+    return directReplyText(executed.slice(before), 1);
+  };
+
+  // Demande sans ambiguïté traitée par le serveur avant tout appel au modèle
+  // (cf. en-tête, beforeModel).
+  const early = module.beforeModel
+    ? await module.beforeModel({ messages, user, pageContext })
+    : null;
+  if (early?.call?.name && toolsByName.has(early.call.name)) {
+    signal?.throwIfAborted();
+    logger.info(
+      `[AI][${moduleName}] Appel de ${early.call.name} par le serveur, avant le modèle.`,
+    );
+    const text = await runServerCall(early.call, "server_0");
+    if (text) return result(text);
+  }
+
   for (let turn = 1; turn <= MAX_TURNS; turn++) {
     signal?.throwIfAborted();
 
@@ -328,27 +376,8 @@ export async function runAssistant({
           logger.warn(
             `[AI][${moduleName}] Garde-fou : appel de ${forced.name} par le serveur.`,
           );
-          const call = {
-            id: `forced_${turn}`,
-            type: "function",
-            function: {
-              name: forced.name,
-              arguments: JSON.stringify(forced.args ?? {}),
-            },
-          };
-          conversation.push({ role: "assistant", content: null, tool_calls: [call] });
-          const before = executed.length;
-          const content = await executeToolCall(call, toolsByName, {
-            user,
-            signal,
-            moduleName,
-            addAction,
-            messages,
-            record,
-          });
-          conversation.push({ role: "tool", tool_call_id: call.id, content });
-          const pendingText = pendingConfirmationText(executed.slice(before), 1);
-          if (pendingText) return result(pendingText);
+          const text = await runServerCall(forced, `forced_${turn}`);
+          if (text) return result(text);
           continue;
         }
         if (review?.call && review.fallback) {
@@ -421,17 +450,17 @@ export async function runAssistant({
       conversation.push({ role: "tool", tool_call_id: call.id, content });
     }
 
-    // Récapitulatif à confirmer : affiché tel quel, sans rappeler le modèle
+    // Texte fourni par l'outil : affiché tel quel, sans rappeler le modèle
     // (cf. en-tête).
-    const pendingText = pendingConfirmationText(
+    const directText = directReplyText(
       executed.slice(executedBefore),
       toolCalls.length,
     );
-    if (pendingText) {
+    if (directText) {
       logger.info(
-        `[AI][${moduleName}] Récapitulatif à confirmer renvoyé sans rappeler le modèle.`,
+        `[AI][${moduleName}] Texte de l'outil renvoyé sans rappeler le modèle.`,
       );
-      return result(pendingText);
+      return result(directText);
     }
   }
 
