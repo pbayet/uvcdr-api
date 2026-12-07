@@ -6,7 +6,7 @@ vi.mock("../../../core/services/ai.service.js", () => ({
 }));
 
 const { chatCompletion } = await import("../../../core/services/ai.service.js");
-const { runAssistant, serializeToolResult, trimHistory } = await import(
+const { runAssistant, serializeToolResult, trimHistory, retryMessage } = await import(
   "../../../core/services/ai.agent.js"
 );
 
@@ -191,7 +191,11 @@ describe("core/services/ai.agent :: reviewReply (garde-fou du module)", () => {
     expect(content).toBe("Vraiment fait.");
     // Même tableau que les appels suivants : on cherche la consigne.
     const sent = chatCompletion.mock.calls[1][0].messages;
-    const at = sent.findIndex((m) => m.role === "system" && m.content === "Appelle echo.");
+    // Consigne en message "user" (les modèles Mistral ignorent un message
+    // system placé après une réponse).
+    const at = sent.findIndex(
+      (m) => m.role === "user" && m.content === retryMessage("Appelle echo."),
+    );
     expect(at).toBeGreaterThan(0);
     expect(sent[at - 1]).toEqual({ role: "assistant", content: "Fait !" });
     expect(module.reviewReply).toHaveBeenLastCalledWith(

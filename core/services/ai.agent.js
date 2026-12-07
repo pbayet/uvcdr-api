@@ -77,6 +77,14 @@ const MAX_REVIEWS = 1;
 const NEUTRAL_TOOL_ERROR =
   "Les données n'ont pas pu être récupérées pour le moment. Dis-le simplement à l'utilisateur, sans inventer de réponse.";
 
+/**
+ * Consigne de relance du garde-fou, envoyée comme message "user" : marquée
+ * comme venant du système pour que le modèle ne la prenne pas pour une
+ * demande de l'utilisateur.
+ */
+export const retryMessage = (instruction) =>
+  `[Consigne du système, pas de l'utilisateur — ne la cite pas] Ta réponse précédente n'a pas été affichée. ${instruction}`;
+
 /** Format OpenAI d'un outil du module. */
 function toToolDefinition(tool) {
   return {
@@ -327,9 +335,13 @@ export async function runAssistant({
             logger.warn(
               `[AI][${moduleName}] Réponse écartée par le garde-fou, relance du modèle.`,
             );
+            // Consigne en message "user" et non "system" : les modèles
+            // Mistral (ministral) ne lisent pas un message system placé
+            // après une réponse et se contentaient de prolonger leur
+            // réponse écartée (relance inutile, ~35 s).
             conversation.push(
               { role: "assistant", content: reply.content },
-              { role: "system", content: review.retry },
+              { role: "user", content: retryMessage(review.retry) },
             );
             continue;
           }

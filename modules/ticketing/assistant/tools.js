@@ -420,38 +420,30 @@ export function userRequestedStatus(messages = [], status) {
 const rechercherTickets = {
   name: "rechercher_tickets",
   description:
-    "Recherche des tickets par texte libre (numéro ou partie du numéro, titre, description, demandeur, personne assignée, service, catégorie, projet) et/ou par statut, service ou périmètre. " +
-    "À utiliser pour retrouver un ticket dont on ne connaît pas le numéro complet, ou pour lister des tickets (« mes tickets », « les tickets en attente du service X »…). " +
-    `Renvoie au plus ${MAX_ROWS} tickets, les plus récemment modifiés d'abord, avec le nombre total trouvé.`,
+    "Retrouve ou liste des tickets (texte, statut, service, périmètre). " +
+    `Renvoie au plus ${MAX_ROWS} tickets, les plus récents d'abord, et le nombre total.`,
   parameters: {
     type: "object",
     properties: {
       texte: {
         type: "string",
-        description:
-          "Texte recherché (mots du titre, nom, partie du numéro). Facultatif.",
+        description: "Mots du titre, nom de personne ou partie du numéro.",
       },
       statuts: {
         type: "array",
         items: { type: "string" },
-        description:
-          "Statuts à garder (nom ou code, cf. liste des statuts). Facultatif.",
+        description: "Noms ou codes de statut.",
       },
-      service: {
-        type: "string",
-        description: "Nom du service concerné. Facultatif.",
-      },
+      service: { type: "string" },
       perimetre: {
         type: "string",
         enum: SCOPES,
-        description:
-          "tous (par défaut), crees_par_moi (tickets que l'utilisateur a demandés), assignes_a_moi, mes_services (tickets des services dont l'utilisateur est membre).",
+        description: "Défaut : tous.",
       },
       emplacement: {
         type: "string",
         enum: LOCATIONS,
-        description:
-          "en_cours (par défaut : tickets du tableau Kanban), clotures (clôturés définitivement), supprimes, tous.",
+        description: "Défaut : en_cours (Kanban). clotures = clôturés définitivement.",
       },
     },
     additionalProperties: false,
@@ -539,15 +531,11 @@ const rechercherTickets = {
 const lireTicket = {
   name: "lire_ticket",
   description:
-    "Lit le détail d'un ticket à partir de son numéro exact, tel que renvoyé par un outil : titre, description, statut, priorité, service(s), catégorie, demandeur, personne assignée, dates et planification, personnes en copie, projets, tâches, commentaires et commentaires de changement de statut, et les statuts vers lesquels l'utilisateur peut le déplacer.",
+    "Lit tout le détail d'un ticket : contenu, personnes, dates, tâches, commentaires, statuts possibles.",
   parameters: {
     type: "object",
     properties: {
-      numero: {
-        type: "string",
-        description:
-          "Numéro complet du ticket, tel que renvoyé par un outil ou donné par l'utilisateur.",
-      },
+      numero: { type: "string", description: "Numéro complet du ticket." },
     },
     required: ["numero"],
     additionalProperties: false,
@@ -630,18 +618,14 @@ const lireTicket = {
 const ouvrirTicket = {
   name: "ouvrir_ticket",
   description:
-    "Ouvre à l'écran un ticket, quand l'utilisateur demande de l'ouvrir, l'afficher ou y aller. " +
-    "Si l'utilisateur désigne un ticket par sa place dans ta dernière liste (« le premier », « le 2e », « le dernier »), passe seulement `position` (1 = premier, -1 = dernier). " +
-    "Sinon passe `numero`, un numéro exact renvoyé par un outil ou donné par l'utilisateur ; si tu ne l'as pas, cherche-le d'abord avec rechercher_tickets. " +
-    "N'ouvre qu'un seul ticket par réponse.",
+    "Ouvre un ticket à l'écran quand l'utilisateur le demande, un seul par réponse.",
   parameters: {
     type: "object",
     properties: {
       numero: { type: "string", description: "Numéro complet du ticket." },
       position: {
         type: "integer",
-        description:
-          "Place du ticket dans ta dernière liste : 1 = premier, 2 = deuxième, -1 = dernier.",
+        description: "Place dans ta dernière liste (1 = premier, -1 = dernier).",
       },
     },
     additionalProperties: false,
@@ -748,52 +732,32 @@ export const namesOf = (list) => list.map((x) => x.NAME).join(", ");
 const creerTicket = {
   name: "creer_ticket",
   description:
-    "Crée un NOUVEAU ticket (statut « Nouveau ») adressé à un service. " +
-    "Ne l'appelle que si l'utilisateur demande de créer un ticket. Il te faut un titre court, une description et le service destinataire ; demande ce qui manque au lieu de l'inventer. " +
-    "Facultatif, seulement si l'utilisateur le demande : la priorité, le demandeur (si le ticket est demandé pour quelqu'un d'autre), les personnes en copie, les projets et les services associés. " +
-    "Appelle-le directement, sans écrire de récapitulatif toi-même : le premier appel ne crée rien et renvoie `texte_a_afficher`, le récapitulatif à recopier tel quel ; quand l'utilisateur répond « oui », rappelle l'outil avec exactement les mêmes valeurs.",
+    "Crée un ticket adressé à un service. Le premier appel ne crée rien et renvoie `texte_a_afficher`. " +
+    "Champs facultatifs : seulement ceux que l'utilisateur donne.",
   parameters: {
     type: "object",
     properties: {
-      titre: {
-        type: "string",
-        description: "Titre court du ticket (255 caractères max).",
-      },
-      description: {
-        type: "string",
-        description: "Description de la demande ou du problème.",
-      },
+      titre: { type: "string", description: "Titre court (255 car. max)." },
+      description: { type: "string" },
       service: {
         type: "string",
-        description:
-          "Nom du service destinataire (cf. liste des services), ou « mon service » si l'utilisateur le dit.",
+        description: "Service destinataire, ou « mon service ».",
       },
-      priorite: {
-        type: "string",
-        description: "Priorité (nom, cf. liste des priorités). Facultatif.",
-      },
+      priorite: { type: "string" },
       demandeur: {
         type: "string",
-        description:
-          "Prénom et nom du demandeur, si ce n'est pas l'utilisateur lui-même. Facultatif.",
+        description: "Prénom et nom, si ce n'est pas l'utilisateur.",
       },
       en_copie: {
         type: "array",
         items: { type: "string" },
-        description:
-          "Prénoms et noms des personnes à mettre en copie. Facultatif.",
+        description: "Prénoms et noms.",
       },
-      projets: {
-        type: "array",
-        items: { type: "string" },
-        description:
-          "Noms des projets auxquels rattacher le ticket. Facultatif.",
-      },
+      projets: { type: "array", items: { type: "string" } },
       services_associes: {
         type: "array",
         items: { type: "string" },
-        description:
-          "Autres services à qui attribuer aussi le ticket. Facultatif.",
+        description: "Autres services attribués.",
       },
     },
     required: ["titre", "description", "service"],
@@ -1007,28 +971,17 @@ const creerTicket = {
 const deplacerTicket = {
   name: "deplacer_ticket",
   description:
-    "Change le statut d'un ticket (le déplace dans une autre colonne du Kanban), quand l'utilisateur le demande explicitement. " +
-    "Les droits sont ceux du Kanban : si le déplacement n'est pas autorisé, l'outil le dit et donne les statuts possibles. " +
-    "Mettre « En attente » exige un commentaire expliquant ce qui est attendu : demande-le à l'utilisateur s'il ne l'a pas donné. " +
-    "Si l'utilisateur désigne le ticket par sa place dans ta dernière liste, passe `position` au lieu de `numero`.",
+    "Change le statut d'un ticket (colonne du Kanban). L'outil vérifie les droits. « En attente » exige un commentaire : demande-le s'il manque.",
   parameters: {
     type: "object",
     properties: {
       numero: { type: "string", description: "Numéro complet du ticket." },
       position: {
         type: "integer",
-        description:
-          "Place du ticket dans ta dernière liste : 1 = premier, -1 = dernier.",
+        description: "Place dans ta dernière liste (1 = premier, -1 = dernier).",
       },
-      statut: {
-        type: "string",
-        description: "Statut cible (nom ou code, cf. liste des statuts).",
-      },
-      commentaire: {
-        type: "string",
-        description:
-          "Commentaire du changement de statut (obligatoire pour la mise en attente).",
-      },
+      statut: { type: "string", description: "Nom ou code du statut cible." },
+      commentaire: { type: "string" },
     },
     required: ["statut"],
     additionalProperties: false,

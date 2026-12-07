@@ -125,7 +125,7 @@ const ticketRefProperties = {
   numero: { type: "string", description: "Numéro complet du ticket." },
   position: {
     type: "integer",
-    description: "Place du ticket dans ta dernière liste : 1 = premier, -1 = dernier.",
+    description: "Place dans ta dernière liste (1 = premier, -1 = dernier).",
   },
 };
 const ticketRefSchema = {
@@ -145,16 +145,14 @@ const stringList = (max = 20) =>
 const optionsTicket = {
   name: "options_ticket",
   description:
-    "Indique ce que l'utilisateur peut modifier sur un ticket et les valeurs EXISTANTES possibles : priorités, services, catégories et sous-catégories, projets. " +
-    "À appeler avant de catégoriser, prioriser ou rattacher un ticket à un projet : tu ne dois choisir QUE parmi ces valeurs, jamais en inventer. " +
-    "Avec `categorie`, ne liste que les sous-catégories de cette catégorie.",
+    "Ce que l'utilisateur peut modifier sur un ticket et les valeurs existantes : priorités, services, catégories, sous-catégories, projets.",
   parameters: {
     type: "object",
     properties: {
       ...ticketRefProperties,
       categorie: {
         type: "string",
-        description: "Nom d'une catégorie existante, pour voir seulement ses sous-catégories. Facultatif.",
+        description: "Pour ne lister que ses sous-catégories.",
       },
     },
     additionalProperties: false,
@@ -278,51 +276,24 @@ function pickCurrent(inputs, current, label) {
 const modifierTicket = {
   name: "modifier_ticket",
   description:
-    "Modifie un ticket existant : demandeur, personnes en copie (ajout/retrait), service principal, services associés (ajout/retrait), priorité, catégorie et sous-catégories, projets (ajout/retrait). " +
-    "Ne passe QUE les champs que l'utilisateur veut changer, avec des valeurs existantes (cf. options_ticket) : n'invente jamais une catégorie, un projet, un service ou une personne. " +
-    "Appelle-le directement, sans écrire de récapitulatif toi-même : le premier appel ne modifie rien et renvoie `texte_a_afficher`, à recopier tel quel ; quand l'utilisateur répond « oui », rappelle l'outil avec exactement les mêmes valeurs. " +
-    "Si l'utilisateur désigne le ticket par sa place dans ta dernière liste, passe `position` au lieu de `numero`.",
+    "Modifie un ticket : seulement les champs à changer. Le premier appel ne modifie rien et renvoie `texte_a_afficher`.",
   parameters: {
     type: "object",
     properties: {
       ...ticketRefProperties,
-      demandeur: { type: "string", description: "Prénom et nom du nouveau demandeur." },
-      ajouter_en_copie: {
-        type: "array",
-        items: { type: "string" },
-        description: "Prénoms et noms des personnes à mettre en copie.",
-      },
-      retirer_de_copie: {
-        type: "array",
-        items: { type: "string" },
-        description: "Noms des personnes à retirer de la copie.",
-      },
-      service: { type: "string", description: "Nouveau service principal (nom existant)." },
-      ajouter_services_associes: {
-        type: "array",
-        items: { type: "string" },
-        description: "Services à associer au ticket (noms existants).",
-      },
-      retirer_services_associes: {
-        type: "array",
-        items: { type: "string" },
-        description: "Services associés à retirer.",
-      },
-      priorite: { type: "string", description: "Nouvelle priorité (nom existant)." },
-      categorie: { type: "string", description: "Catégorie (nom existant)." },
-      sous_categorie_1: { type: "string", description: "Sous-catégorie 1 (nom existant, dans la catégorie)." },
-      sous_categorie_2: { type: "string", description: "Sous-catégorie 2 (nom existant, dans la sous-catégorie 1)." },
-      sous_categorie_3: { type: "string", description: "Sous-catégorie 3 (nom existant, dans la sous-catégorie 2)." },
-      ajouter_projets: {
-        type: "array",
-        items: { type: "string" },
-        description: "Projets auxquels rattacher le ticket (noms existants).",
-      },
-      retirer_projets: {
-        type: "array",
-        items: { type: "string" },
-        description: "Projets dont détacher le ticket.",
-      },
+      demandeur: { type: "string", description: "Prénom et nom." },
+      ajouter_en_copie: { type: "array", items: { type: "string" } },
+      retirer_de_copie: { type: "array", items: { type: "string" } },
+      service: { type: "string", description: "Service principal." },
+      ajouter_services_associes: { type: "array", items: { type: "string" } },
+      retirer_services_associes: { type: "array", items: { type: "string" } },
+      priorite: { type: "string" },
+      categorie: { type: "string" },
+      sous_categorie_1: { type: "string", description: "Dans la catégorie." },
+      sous_categorie_2: { type: "string", description: "Dans la sous-catégorie 1." },
+      sous_categorie_3: { type: "string", description: "Dans la sous-catégorie 2." },
+      ajouter_projets: { type: "array", items: { type: "string" } },
+      retirer_projets: { type: "array", items: { type: "string" } },
     },
     additionalProperties: false,
   },
@@ -606,9 +577,7 @@ const modifierTicket = {
 const gererTaches = {
   name: "gerer_taches",
   description:
-    "Ajoute des tâches (liste de choses à faire) à un ticket et/ou marque des tâches existantes comme faites, quand l'utilisateur le demande. " +
-    "Les tâches à ajouter sont celles que l'utilisateur a énoncées, formulées brièvement : n'en ajoute pas d'autres. " +
-    "Réservé aux membres du service du ticket : l'outil vérifie. Si l'utilisateur désigne le ticket par sa place dans ta dernière liste, passe `position`.",
+    "Ajoute des tâches à un ticket et/ou marque des tâches comme faites. L'outil vérifie les droits.",
   parameters: {
     type: "object",
     properties: {
@@ -616,12 +585,12 @@ const gererTaches = {
       ajouter: {
         type: "array",
         items: { type: "string" },
-        description: "Libellés des tâches à ajouter (500 caractères max chacun).",
+        description: "Libellés courts (500 car. max).",
       },
       terminer: {
         type: "array",
         items: { type: "string" },
-        description: "Libellés (ou début des libellés) des tâches existantes à marquer comme faites.",
+        description: "Libellés (ou leur début) des tâches faites.",
       },
     },
     additionalProperties: false,
