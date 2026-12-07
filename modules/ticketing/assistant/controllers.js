@@ -38,7 +38,7 @@ export async function postAssistantChat(req, signal) {
     );
   const askedAt = new Date();
 
-  const { content, actions } = await runAssistant({
+  const { content, actions, rejected } = await runAssistant({
     module: ticketingAssistant,
     user: { ...buildTicketingUser(req.payload), assistantAccess: access },
     messages: [...history, { role: "user", content: message }],
@@ -58,6 +58,8 @@ export async function postAssistantChat(req, signal) {
         question: message,
         reply: content,
         askedAt,
+        // Réponses écartées par le garde-fou (table AIGUARD).
+        rejected,
       });
     } catch (err) {
       logger.error(

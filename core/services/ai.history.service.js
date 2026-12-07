@@ -93,6 +93,26 @@ export function buildPreview(reply) {
   return truncateText(stripMarkdown(reply), PREVIEW_MAX_LENGTH) || null;
 }
 
+/** Actions du garde-fou acceptées par AIGUARD.ACTION. */
+const GUARD_ACTIONS = new Set(["retry", "replace", "call", "fallback"]);
+
+/**
+ * Réponses écartées par le garde-fou (cf. runAssistant), au format JSON lu
+ * par OPENJSON ; null s'il n'y en a pas.
+ */
+export function serializeRejected(rejected) {
+  const rows = (Array.isArray(rejected) ? rejected : [])
+    .filter((r) => GUARD_ACTIONS.has(r?.action) && String(r.content ?? "").trim())
+    .map((r) => ({
+      action: r.action,
+      content: String(r.content),
+      detail: r.detail == null ? null : String(r.detail),
+      // Heure UTC sans « Z », comme SYSUTCDATETIME() (datetime2).
+      at: (r.at instanceof Date ? r.at : new Date()).toISOString().replace(/Z$/, ""),
+    }));
+  return rows.length ? JSON.stringify(rows) : null;
+}
+
 /** Identifiant SQL (uniqueidentifier, renvoyé en majuscules) → UUID minuscule. */
 function toConversationId(value) {
   return String(value ?? "").toLowerCase();
@@ -143,9 +163,13 @@ export function createAiHistory({
    * @param {string} exchange.question Message de l'utilisateur.
    * @param {string} exchange.reply Réponse de l'assistant.
    * @param {Date} [exchange.askedAt] Date de la question (défaut : maintenant).
+   * @param {{ action: string, content: string, detail?: string|null, at?: Date }[]} [exchange.rejected]
+   *   Réponses du modèle écartées par le garde-fou (table AIGUARD), rattachées
+   *   à la réponse enregistrée. Écrites après l'échange : un échec est
+   *   journalisé sans annuler l'échange.
    * @returns {Promise<boolean>} true si l'échange a été enregistré.
    */
-  async function saveExchange({ conversationId, USRID, question, reply, askedAt }) {
+  async function saveExchange({ conversationId, USRID, question, reply, askedAt, rejected }) {
     const result = await query(
       `
       SET XACT_ABORT ON;
@@ -172,11 +196,13 @@ export function createAiHistory({
               WHERE CONVID = @CONVID AND USRID = @USRID AND APPCOD = @APPCOD;
 
           INSERT INTO dbo.AIMSG (CONVID, ROLE, CONTENT, CREDAT)
-          VALUES (@CONVID, 'user', @QUESTION, @ASKDAT),
-                 (@CONVID, 'assistant', @REPLY, SYSUTCDATETIME());
+          VALUES (@CONVID, 'user', @QUESTION, @ASKDAT);
+          INSERT INTO dbo.AIMSG (CONVID, ROLE, CONTENT, CREDAT)
+          VALUES (@CONVID, 'assistant', @REPLY, SYSUTCDATETIME());
+          DECLARE @REPLY_MSGID bigint = SCOPE_IDENTITY();
 
           COMMIT TRANSACTION;
-          SELECT CAST(1 AS bit) AS SAVED;
+          SELECT CAST(1 AS bit) AS SAVED, @REPLY_MSGID AS REPLY_MSGID;
       END`,
       {
         CONVID: { type: sql.UniqueIdentifier, value: conversationId },
@@ -195,8 +221,40 @@ export function createAiHistory({
       logger.warn(
         `[AI][${appcode}] Conversation ${conversationId} appartenant à un autre utilisateur : échange non enregistré (USRID ${USRID}).`,
       );
+      return saved;
+    }
+
+    const guard = serializeRejected(rejected);
+    const replyMsgId = result?.recordset?.[0]?.REPLY_MSGID;
+    if (guard && replyMsgId != null) {
+      try {
+        await saveRejected(replyMsgId, guard);
+      } catch (err) {
+        logger.error(
+          `[AI][${appcode}] Réponses écartées par le garde-fou non enregistrées (${conversationId}) : ${err?.message ?? err}`,
+        );
+      }
     }
     return saved;
+  }
+
+  /** Enregistre dans AIGUARD les réponses écartées d'un message (JSON, cf. serializeRejected). */
+  async function saveRejected(MSGID, guardJson) {
+    await query(
+      `
+      INSERT INTO dbo.AIGUARD (MSGID, ACTION, CONTENT, DETAIL, CREDAT)
+      SELECT @MSGID, j.ACTION, j.CONTENT, j.DETAIL, j.CREDAT
+      FROM OPENJSON(@GUARD) WITH (
+          ACTION  varchar(10)   '$.action',
+          CONTENT nvarchar(max) '$.content',
+          DETAIL  nvarchar(max) '$.detail',
+          CREDAT  datetime2(3)  '$.at'
+      ) j`,
+      {
+        MSGID: { type: sql.BigInt, value: MSGID },
+        GUARD: { type: sql.NVarChar(sql.MAX), value: guardJson },
+      },
+    );
   }
 
   /**

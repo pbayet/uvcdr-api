@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("../../../../modules/ticketing/services.js", () => ({}));
 vi.mock("../../../../modules/ticketing/controllers.js", () => ({}));
 
-const { reviewTicketingReply, parseCreationRequest } = await import(
+const { reviewTicketingReply, parseCreationRequest, parseCreationRecap, draftFromRequest } = await import(
   "../../../../modules/ticketing/assistant/guard.js"
 );
 
@@ -396,5 +396,137 @@ describe("assistant ticketing :: demande de création déjà complète (cas rée
       messages: [{ role: "user", content: "Crée moi un ticket. titre : pb vpn. service : informatique" }],
     });
     expect(review.fallback).toBe("Pour créer le ticket, il me manque la description du problème.");
+  });
+});
+
+describe("assistant ticketing :: récapitulatif de création rédigé par le modèle (cas réel)", () => {
+  // Conversation du 07/12/2026 : le modèle écrit son propre récapitulatif
+  // (« Souhaitez-vous que je crée ce ticket ? (Service : Informatique) »),
+  // puis le réécrit à chaque « oui » sans jamais créer le ticket.
+  const handRecap = [
+    "Titre : Test fonctionnel – Validation de l'assistant Unisson",
+    "Description :",
+    "Ticket de test pour vérifier que l'assistant Unisson permet de :",
+    "",
+    "* Créer des tickets (avec titre, description, service, priorité, etc.).",
+    "* Gérer les tâches et les statuts.",
+    "",
+    "Souhaitez-vous que je crée ce ticket avec ces éléments ? (Service : Informatique, priorité : Moyenne)",
+  ].join("\n");
+  const expected = {
+    titre: "Test fonctionnel – Validation de l'assistant Unisson",
+    description: [
+      "Ticket de test pour vérifier que l'assistant Unisson permet de :",
+      "",
+      "* Créer des tickets (avec titre, description, service, priorité, etc.).",
+      "* Gérer les tâches et les statuts.",
+    ].join("\n"),
+    service: "Informatique",
+    priorite: "Moyenne",
+  };
+
+  it("relit titre, description sur plusieurs lignes et service entre parenthèses", () => {
+    expect(parseCreationRecap(handRecap)).toEqual(expected);
+  });
+
+  it("récapitulatif « maison » → le serveur appelle creer_ticket (récapitulatif de l'outil)", () => {
+    const review = reviewTicketingReply({
+      content: handRecap,
+      executed: [],
+      messages: [{ role: "user", content: "Je t'ai dit de générer un titre et une description toi-même, service informatique" }],
+    });
+    expect(review).toEqual({ call: { name: "creer_ticket", args: expected } });
+  });
+
+  it("« Oui crée le ticket » après ce récapitulatif → le serveur appelle creer_ticket", () => {
+    const review = reviewTicketingReply({
+      content: handRecap,
+      executed: [],
+      messages: [
+        { role: "assistant", content: handRecap },
+        { role: "user", content: "Oui crée le ticket" },
+      ],
+    });
+    expect(review.call).toEqual({ name: "creer_ticket", args: expected });
+  });
+
+  it("« génère le titre et la description toi-même » → ne redemande que le service", () => {
+    const review = reviewTicketingReply({
+      content: "Pour créer le ticket, donne-moi un titre court, la description du problème et le service destinataire.",
+      executed: [],
+      messages: [
+        {
+          role: "user",
+          content:
+            "Fais moi un ticket pour Cédric, le ticket est juste un test pour tester le bon fonctionnement d'unisson, génères moi le titre et la description toi même",
+        },
+      ],
+    });
+    expect(review.retry).toMatch(/rédiger toi-même/);
+    expect(review.fallback).toBe("Pour créer le ticket, il me manque le service destinataire.");
+  });
+
+  it("une question qui demande titre et service n'est pas un récapitulatif", () => {
+    expect(
+      reviewTicketingReply({
+        content: "Quel titre et quel service veux-tu pour ce ticket ?",
+        executed: [],
+        messages: [{ role: "user", content: "bonjour" }],
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("assistant ticketing :: titre et description à rédiger, service donné ensuite (cas réel)", () => {
+  // Conversation du 07/12/2026 : après « il me manque le service
+  // destinataire », la réponse « C'est le service informatique » restait
+  // sans appel à creer_ticket.
+  const request =
+    "Fais moi un ticket pour Cédric, le ticket est juste un test pour tester le bon fonctionnement d'unisson, génères moi le titre et la description toi même";
+  const messages = [
+    { role: "user", content: request },
+    { role: "assistant", content: "Pour créer le ticket, il me manque le service destinataire." },
+    { role: "user", content: "C'est le service informatique" },
+  ];
+
+  it("réponse du modèle sans appel → relance, puis appel par le serveur avec un brouillon", () => {
+    const review = reviewTicketingReply({
+      content: "(Je peux aussi modifier le titre ou la description si besoin.)",
+      executed: [],
+      messages,
+    });
+    expect(review.retry).toMatch(/informatique/);
+    expect(review.fallbackCall).toEqual({
+      name: "creer_ticket",
+      args: {
+        titre: "Pour Cédric, le ticket est juste un test pour tester le bon fonctionnement…",
+        description: "Pour Cédric, le ticket est juste un test pour tester le bon fonctionnement d'unisson.",
+        service: "informatique",
+      },
+    });
+  });
+
+  it("réponse courte « Informatique » à la question du service", () => {
+    const review = reviewTicketingReply({
+      content: "D'accord.",
+      executed: [],
+      messages: [...messages.slice(0, 2), { role: "user", content: "Informatique" }],
+    });
+    expect(review.fallbackCall.args.service).toBe("Informatique");
+  });
+
+  it("lit « c'est le service X » / « au service X » sans deux-points", () => {
+    expect(parseCreationRequest("C'est le service informatique").service).toBe("informatique");
+    expect(parseCreationRequest("crée un ticket au service Maintenance, la porte grince").service).toBe("Maintenance");
+    expect(parseCreationRequest("donne le service destinataire").service).toBeUndefined();
+  });
+
+  it("brouillon : titre tronqué au mot près", () => {
+    const draft = draftFromRequest(
+      `Crée un ticket : ${"la machine à café du deuxième étage ne fonctionne plus depuis ce matin ".repeat(2)}, rédige le titre toi-même`,
+    );
+    expect(draft.titre.length).toBeLessThanOrEqual(81);
+    expect(draft.titre.endsWith("…")).toBe(true);
+    expect(draft.description).toMatch(/^La machine à café/);
   });
 });

@@ -119,6 +119,58 @@ describe("core/services/ai.history :: enregistrement", () => {
     expect(inputs.ASKDAT.value).toBe(askedAt);
   });
 
+  it("réponses écartées par le garde-fou : écrites dans AIGUARD, rattachées à la réponse", async () => {
+    runQuery
+      .mockResolvedValueOnce({ recordset: [{ SAVED: true, REPLY_MSGID: 42 }] })
+      .mockResolvedValueOnce({ rowsAffected: [2] });
+    const at = new Date("2026-12-07T10:15:00.123Z");
+
+    const saved = await buildHistory().saveExchange({
+      conversationId: CONVID,
+      USRID: 12,
+      question: "oui",
+      reply: "Ticket créé.",
+      rejected: [
+        { action: "retry", content: "Souhaitez-vous que je crée ce ticket ?", detail: "Appelle creer_ticket.", at },
+        { action: "inconnue", content: "ignorée" },
+        { action: "replace", content: "  ", detail: "vide : ignorée" },
+        { action: "call", content: "Parfait !", detail: null, at },
+      ],
+    });
+
+    expect(saved).toBe(true);
+    expect(runQuery.mock.calls[0][0].query).toMatch(/SCOPE_IDENTITY\(\)[\s\S]*REPLY_MSGID/);
+    const { query, inputs } = runQuery.mock.calls[1][0];
+    expect(query).toMatch(/INSERT INTO dbo\.AIGUARD[\s\S]*OPENJSON\(@GUARD\)/);
+    expect(inputs.MSGID.value).toBe(42);
+    expect(JSON.parse(inputs.GUARD.value)).toEqual([
+      { action: "retry", content: "Souhaitez-vous que je crée ce ticket ?", detail: "Appelle creer_ticket.", at: "2026-12-07T10:15:00.123" },
+      { action: "call", content: "Parfait !", detail: null, at: "2026-12-07T10:15:00.123" },
+    ]);
+  });
+
+  it("sans réponse écartée, aucune écriture dans AIGUARD", async () => {
+    runQuery.mockResolvedValue({ recordset: [{ SAVED: true, REPLY_MSGID: 42 }] });
+    await buildHistory().saveExchange({ conversationId: CONVID, USRID: 12, question: "a", reply: "b", rejected: [] });
+    expect(runQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it("échec d'écriture dans AIGUARD : l'échange reste enregistré", async () => {
+    runQuery
+      .mockResolvedValueOnce({ recordset: [{ SAVED: true, REPLY_MSGID: 42 }] })
+      .mockRejectedValueOnce(new Error("Invalid object name 'dbo.AIGUARD'."));
+
+    const saved = await buildHistory().saveExchange({
+      conversationId: CONVID,
+      USRID: 12,
+      question: "a",
+      reply: "b",
+      rejected: [{ action: "retry", content: "x", detail: "y" }],
+    });
+
+    expect(saved).toBe(true);
+  });
+
   it("refuse d'écrire dans la conversation d'un autre utilisateur", async () => {
     runQuery.mockResolvedValue({ recordset: [{ SAVED: false }] });
 

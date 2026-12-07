@@ -244,6 +244,68 @@ describe("core/services/ai.agent :: reviewReply (garde-fou du module)", () => {
   });
 });
 
+describe("core/services/ai.agent :: réponses écartées (rejected)", () => {
+  beforeEach(() => {
+    chatCompletion.mockReset();
+  });
+
+  it("aucune intervention → rejected vide", async () => {
+    chatCompletion.mockResolvedValueOnce({ role: "assistant", content: "Bonjour." });
+    expect((await runAssistant({ module: makeModule(), user: {}, messages })).rejected).toEqual([]);
+  });
+
+  it("relance puis repli : les deux réponses écartées, dans l'ordre", async () => {
+    const module = makeModule();
+    module.reviewReply = vi.fn(() => ({ retry: "Appelle echo.", fallback: "Rien n'a été fait." }));
+    chatCompletion
+      .mockResolvedValueOnce({ role: "assistant", content: "Fait !" })
+      .mockResolvedValueOnce({ role: "assistant", content: "Fait, promis." });
+
+    const { rejected } = await runAssistant({ module, user: {}, messages });
+
+    expect(rejected).toEqual([
+      { action: "retry", content: "Fait !", detail: "Appelle echo.", at: expect.any(Date) },
+      { action: "fallback", content: "Fait, promis.", detail: "Rien n'a été fait.", at: expect.any(Date) },
+    ]);
+  });
+
+  it("call et replace : appel d'outil (JSON) et texte de remplacement en détail", async () => {
+    const module = makeModule();
+    module.reviewReply = vi.fn(({ executed }) =>
+      executed.length ? { replace: "Remplacée." } : { call: { name: "echo", args: { texte: "forcé" } } },
+    );
+    chatCompletion
+      .mockResolvedValueOnce({ role: "assistant", content: "Je ne sais pas." })
+      .mockResolvedValueOnce({ role: "assistant", content: "Écho." });
+
+    const { content, rejected } = await runAssistant({ module, user: {}, messages });
+
+    expect(content).toBe("Remplacée.");
+    expect(rejected.map(({ action, content: c, detail }) => [action, c, detail])).toEqual([
+      ["call", "Je ne sais pas.", JSON.stringify({ name: "echo", args: { texte: "forcé" } })],
+      ["replace", "Écho.", "Remplacée."],
+    ]);
+  });
+
+  it("fallbackCall : appel par le serveur quand la relance a échoué", async () => {
+    const module = makeModule();
+    module.reviewReply = vi.fn(({ executed }) =>
+      executed.length
+        ? null
+        : { retry: "Appelle echo.", fallbackCall: { name: "echo", args: { texte: "repli" } } },
+    );
+    chatCompletion
+      .mockResolvedValueOnce({ role: "assistant", content: "Non." })
+      .mockResolvedValueOnce({ role: "assistant", content: "Toujours non." })
+      .mockResolvedValueOnce({ role: "assistant", content: "Écho : repli." });
+
+    const { content, rejected } = await runAssistant({ module, user: {}, messages });
+
+    expect(content).toBe("Écho : repli.");
+    expect(rejected.map((r) => r.action)).toEqual(["retry", "call"]);
+  });
+});
+
 describe("core/services/ai.agent :: serializeToolResult", () => {
   it("tronque les résultats trop longs", () => {
     const text = serializeToolResult({ data: "x".repeat(20_000) });

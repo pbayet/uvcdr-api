@@ -6,6 +6,17 @@
    (APPCOD, ex. 'FSA') ; ses messages (AIMSG) sont supprimés avec elle
    (ON DELETE CASCADE).
 
+   AIGUARD : réponses du modèle écartées par le garde-fou d'un module
+   (reviewReply, cf. core/services/ai.agent.js), pour analyser ses erreurs.
+   Chaque ligne est rattachée à la réponse finalement affichée (AIMSG,
+   ROLE = 'assistant') et supprimée avec elle (même conservation que la
+   conversation).
+   - ACTION  : retry (modèle relancé), replace (réponse remplacée), call
+               (outil appelé par le serveur), fallback (réponse de repli).
+   - CONTENT : réponse écartée, telle que le modèle l'a écrite.
+   - DETAIL  : consigne de relance, appel d'outil (JSON) ou texte de
+               remplacement.
+
    - CONVID  : identifiant généré par le chat (@uvcdr/unisson, crypto.randomUUID).
    - TITLE   : première question, tronquée (~80 caractères).
    - PREVIEW : début de la dernière réponse, sans Markdown (liste de l'historique).
@@ -23,6 +34,8 @@
      triée par date ;
    - IX_AICONV_UPDDAT              : purge des conversations inactives ;
    - IX_AIMSG_CONVID_MSGID         : messages d'une conversation, dans l'ordre.
+   - IX_AIGUARD_MSGID              : réponses écartées d'un message.
+   - IX_AIGUARD_CREDAT             : analyse par période.
 
    Script rejouable : crée la base si besoin, puis les tables si elles
    n'existent pas. L'utilisateur SQL de l'API (DB_USER) doit ensuite avoir
@@ -92,5 +105,35 @@ BEGIN
         @value = N'Messages des conversations de l''assistant IA Unisson',
         @level0type = N'SCHEMA', @level0name = N'dbo',
         @level1type = N'TABLE',  @level1name = N'AIMSG';
+END
+GO
+
+IF OBJECT_ID(N'dbo.AIGUARD', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[AIGUARD](
+        [GRDID]   [bigint] IDENTITY(1,1) NOT NULL,
+        [MSGID]   [bigint] NOT NULL,
+        [ACTION]  [varchar](10) NOT NULL,
+        [CONTENT] [nvarchar](max) NOT NULL,
+        [DETAIL]  [nvarchar](max) NULL,
+        [CREDAT]  [datetime2](3) NOT NULL CONSTRAINT [DF_AIGUARD_CREDAT] DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT [PK_AIGUARD] PRIMARY KEY CLUSTERED ([GRDID] ASC),
+        CONSTRAINT [CK_AIGUARD_ACTION] CHECK ([ACTION] IN ('retry', 'replace', 'call', 'fallback')),
+        CONSTRAINT [FK_AIGUARD_AIMSG_MSGID] FOREIGN KEY ([MSGID])
+            REFERENCES [dbo].[AIMSG] ([MSGID]) ON DELETE CASCADE
+    );
+
+    CREATE NONCLUSTERED INDEX [IX_AIGUARD_MSGID]
+        ON [dbo].[AIGUARD] ([MSGID]);
+
+    CREATE NONCLUSTERED INDEX [IX_AIGUARD_CREDAT]
+        ON [dbo].[AIGUARD] ([CREDAT])
+        INCLUDE ([ACTION]);
+
+    EXEC sys.sp_addextendedproperty
+        @name = N'MS_Description',
+        @value = N'Réponses de l''assistant IA Unisson écartées par le garde-fou (rattachées à la réponse affichée)',
+        @level0type = N'SCHEMA', @level0name = N'dbo',
+        @level1type = N'TABLE',  @level1name = N'AIGUARD';
 END
 GO

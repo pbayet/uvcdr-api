@@ -125,6 +125,20 @@ describe("modules/ticketing/assistant/controllers :: postAssistantChat", () => {
     );
   });
 
+  it("enregistre aussi les réponses écartées par le garde-fou", async () => {
+    const rejected = [{ action: "retry", content: "Fait !", detail: "Appelle creer_ticket.", at: new Date() }];
+    runAssistant.mockResolvedValueOnce({ content: "Ticket créé.", actions: [], rejected });
+
+    await controllers.postAssistantChat(
+      buildReq({ payload: devPayload(12), body: chatBody() }),
+      new AbortController().signal,
+    );
+
+    expect(history.saveExchange).toHaveBeenCalledWith(
+      expect.objectContaining({ reply: "Ticket créé.", rejected }),
+    );
+  });
+
   it("rien n'est enregistré pendant la simulation d'un autre utilisateur", async () => {
     await controllers.postAssistantChat(
       buildReq({

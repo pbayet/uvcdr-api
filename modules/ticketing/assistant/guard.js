@@ -22,13 +22,23 @@ import { RECAP_LABELS, MODIFY_RECAP_INTRO } from "./editTools.js";
 const CLAIMS_CREATED =
   /\b(a ete|est|bien|vient d etre) (bien )?cree\b|\bcree avec succes\b|\bticket (a ete )?cree\b|\bj ai (bien )?cree\b|\bc est cree\b|\ben cours de creation\b|\bcreation (est )?(effectuee|terminee|reussie)\b/;
 
-/** Récapitulatif de création (formule dédiée, ou titre + service + « oui »). */
-function looksLikeRecap(text) {
+/**
+ * Récapitulatif de création : formule dédiée (« je le crée ? », « souhaites-tu
+ * que je crée ce ticket ? »), titre + service + « oui », ou champs
+ * « Titre : … » et « Service : … » écrits par le modèle. `text` est le texte
+ * « loose » (sans ponctuation), `raw` le texte d'origine.
+ */
+function looksLikeRecap(text, raw = "") {
   return (
-    /\brecapitulatif\b|\bje vais (le |te )?creer\b|\bje le cree\b/.test(text) ||
-    (/\btitre\b/.test(text) && /\bservice\b/.test(text) && /\boui\b/.test(text))
+    /\brecapitulatif\b|\bje vais (le |te )?creer\b|\b(que )?je (le |te le )?cree\b/.test(text) ||
+    (/\btitre\b/.test(text) && /\bservice\b/.test(text) && /\boui\b/.test(text)) ||
+    (/^\W*titre\W*:/im.test(String(raw)) && /\bservice\W*:/i.test(String(raw)))
   );
 }
+
+/** L'utilisateur demande à l'assistant de rédiger lui-même titre / description. */
+const WANTS_GENERATED =
+  /\b(gener|redig|invent|propos|trouv|choisi|ecri)\w* (moi |nous )?(un |une |le |la |toi meme )?(titre|description)\b|\b(titre|description)s? (toi meme|a ta guise|comme tu veux)\b|\btoi meme (le |la |les )?(titre|description)\b/;
 
 /** Réponse qui affirme qu'un statut a été changé. */
 const CLAIMS_MOVED =
@@ -123,6 +133,12 @@ export function parseCreationRequest(text) {
   let service = field("service destinataire|affectation|destinataire|service");
   if (service) service = service.replace(/^(le |au )?service\s+/i, "").trim();
   if (!service && /\b(mon|notre) service\b/i.test(raw)) service = "mon service";
+  // « c'est le service informatique », « au service Maintenance »
+  if (!service) {
+    service = raw
+      .match(/\b(?:le|au|du|pour le) service (?!destinataire\b)([\p{L}'’ -]{2,40}?)\s*(?=[,.;!?\n]|$)/iu)?.[1]
+      ?.trim();
+  }
   if (service && /^(mon|notre) service$/i.test(service)) service = "mon service";
 
   const demandeur =
@@ -158,21 +174,84 @@ function missingForCreation(found = {}) {
 function creationRequest(messages = []) {
   const parts = [];
   let active = false;
+  let askedOnlyService = false;
   for (let i = messages.length - 1; i >= 0 && parts.length < 4; i--) {
     const m = messages[i];
+    const loose = looseText(m.content).toLowerCase();
     if (m.role === "user") {
       parts.unshift(String(m.content ?? ""));
-      if (CREATE_REQUEST.test(looseText(m.content).toLowerCase())) {
+      if (CREATE_REQUEST.test(loose)) {
         active = true;
         break;
       }
-    } else if (CREATE_ASK.test(looseText(m.content).toLowerCase())) {
+    } else if (CREATE_ASK.test(loose)) {
+      // Seule la question la plus récente compte pour la réponse courte.
+      if (!active) askedOnlyService = /\bil me manque le service destinataire\b/.test(loose);
       active = true;
     } else {
       break;
     }
   }
-  return active ? parseCreationRequest(parts.join("\n")) : null;
+  if (!active) return null;
+  const text = parts.join("\n");
+  const fields = parseCreationRequest(text);
+  // Réponse courte à « il me manque le service destinataire » : « Informatique ».
+  const answer = parts.at(-1)?.trim() ?? "";
+  if (!fields.service && askedOnlyService && answer.split(/\s+/).length <= 4) {
+    fields.service = answer
+      .replace(/^(c['’]est |pour )?(le |au )?(service )?/i, "")
+      .replace(/[.!]+$/, "")
+      .trim();
+  }
+  const delegated = WANTS_GENERATED.test(looseText(text).toLowerCase());
+  return { fields, delegated, text };
+}
+
+/** Formule de création et demande de rédaction, retirées du brouillon. */
+const DRAFT_NOISE = [
+  /^.*?\b(?:un|une)\s+(?:nouveau\s+)?(?:ticket|demande)\b[\s,:;-]*/i,
+  /[,;]?\s*(?:et\s+)?(?:tu\s+peux\s+|peux[- ]tu\s+)?(?:g[ée]n[èée]r|r[ée]dig|invent|propos|trouv|choisi|[ée]cri)\w*[^,.;\n]*?(?:titre|description)[^,.;\n]*/gi,
+];
+
+/**
+ * Titre et description rédigés par le serveur, en dernier recours, quand
+ * l'utilisateur a demandé à l'assistant de les rédiger et que le modèle
+ * n'a pas appelé creer_ticket : tirés de sa demande, puis montrés dans le
+ * récapitulatif à confirmer (rien n'est créé sans son « oui »).
+ */
+export function draftFromRequest(text) {
+  const first = String(text ?? "").split("\n")[0];
+  let body = DRAFT_NOISE.reduce((acc, re) => acc.replace(re, ""), first)
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,;:-]+|[\s,;:-]+$/g, "");
+  if (body.length < 3) return null;
+  body = body[0].toUpperCase() + body.slice(1);
+  const sentence = body.replace(/[.!?]+$/, "");
+  const titre =
+    sentence.length <= 80 ? sentence : `${sentence.slice(0, 80).replace(/\s+\S*$/, "")}…`;
+  return { titre, description: `${sentence}.` };
+}
+
+/** Ligne d'un récapitulatif qui n'appartient plus à la description. */
+const RECAP_FIELD =
+  /^\s*[-•*]?\s*(titre|service|services associ[ée]s|priorit[ée]|demandeur|en copie|projets)\s*:/i;
+const RECAP_END = /\?|^\s*(je le cr[ée]e|r[ée]ponds|souhait|veux|voulez)/i;
+
+/**
+ * Description d'un récapitulatif : sur la ligne « Description : » ou, si
+ * elle est vide, sur les lignes suivantes, jusqu'au champ suivant ou à la
+ * question de confirmation.
+ */
+function recapDescription(text) {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((l) => /^\s*[-•*]?\s*description\s*:/i.test(l));
+  if (start < 0) return undefined;
+  const parts = [lines[start].replace(/^\s*[-•*]?\s*description\s*:\s*/i, "")];
+  for (const line of lines.slice(start + 1)) {
+    if (RECAP_FIELD.test(line) || RECAP_END.test(line)) break;
+    parts.push(line);
+  }
+  return parts.join("\n").trim() || undefined;
 }
 
 /**
@@ -180,13 +259,16 @@ function creationRequest(messages = []) {
  * remis en forme : gras, puces) pour en retrouver les valeurs.
  */
 export function parseCreationRecap(reply) {
-  const text = String(reply ?? "").replace(/\*+/g, "");
+  const text = String(reply ?? "").replace(/\*\*+/g, "");
   const field = (label) =>
-    text.match(new RegExp(`^\\s*[-•]?\\s*${label}\\s*:\\s*(.+)$`, "im"))?.[1]?.trim();
+    text.match(new RegExp(`^\\s*[-•*]?\\s*${label}[ \\t]*:[ \\t]*(.+)$`, "im"))?.[1]?.trim();
+  // Champ cité dans une phrase : « (Service : Informatique, priorité : Moyenne) ».
+  const inline = (label) =>
+    text.match(new RegExp(`\\b${label}\\s*:\\s*([^,;)\\n]+)`, "i"))?.[1]?.trim();
   const titre = field("Titre")?.replace(/^[«"“]\s*|\s*[»"”]$/g, "");
-  const service = field("Service");
-  const description = field("Description");
-  const priorite = field("Priorit[ée]");
+  const service = field("Service") ?? inline("Service");
+  const description = recapDescription(text);
+  const priorite = field("Priorit[ée]") ?? inline("Priorit[ée]");
   const demandeur = field("Demandeur");
   const list = (label) =>
     field(label)
@@ -393,7 +475,7 @@ export function reviewTicketingReply({
     !createCalled &&
     !modifyRecapShown &&
     isAffirmative(lastByRole(messages, "user")) &&
-    looksLikeRecap(previousReply)
+    looksLikeRecap(previousReply, lastByRole(messages, "assistant"))
   ) {
     // Valeurs relues dans le récapitulatif : le serveur appelle l'outil.
     const args = parseCreationRecap(lastByRole(messages, "assistant"));
@@ -409,7 +491,8 @@ export function reviewTicketingReply({
   // service (« titre : … description : … service : … ») : le serveur
   // appelle creer_ticket, qui ne crée rien et renvoie le récapitulatif à
   // confirmer. Évite de redemander ce qui vient d'être dit.
-  const request = !createCalled && !modifyRecapShown ? creationRequest(messages) : null;
+  const pendingRequest = !createCalled && !modifyRecapShown ? creationRequest(messages) : null;
+  const request = pendingRequest?.fields;
   if (request?.titre && request.description && request.service) {
     return {
       call: { name: "creer_ticket", args: request },
@@ -417,8 +500,14 @@ export function reviewTicketingReply({
     };
   }
 
-  // Récapitulatif rédigé à la main : on veut celui de l'outil.
-  if (!createCalled && looksLikeRecap(text)) {
+  // Récapitulatif rédigé à la main : on veut celui de l'outil. S'il donne
+  // titre, description et service, le serveur appelle creer_ticket avec ces
+  // valeurs (l'outil renvoie alors son propre récapitulatif à confirmer) ;
+  // sinon on relance le modèle. Sans cela, le « oui » qui suit un
+  // récapitulatif « maison » pouvait rester sans création.
+  if (!createCalled && looksLikeRecap(text, content)) {
+    const args = parseCreationRecap(content);
+    if (args) return { call: { name: "creer_ticket", args } };
     return {
       retry:
         "N'écris pas le récapitulatif toi-même : appelle creer_ticket avec le titre, la description et le service ; l'outil renvoie le texte à afficher (texte_a_afficher). S'il manque une de ces informations, demande-la simplement.",
@@ -428,11 +517,29 @@ export function reviewTicketingReply({
   // Demande de création restée sans appel à creer_ticket (réponse vide de
   // sens ou récapitulatif oublié) : on relance, sauf si le modèle demande
   // une information manquante.
+  // Y compris la suite d'une demande (réponse à « il me manque … »).
   if (
     !createCalled &&
-    CREATE_REQUEST.test(userText) &&
+    (CREATE_REQUEST.test(userText) || pendingRequest) &&
     !/\?\s*$/.test(String(content ?? "").trim())
   ) {
+    // « génère le titre et la description toi-même » : seul le service
+    // peut encore manquer. Si le modèle ne rédige toujours pas après la
+    // relance, le serveur tire titre et description de la demande et
+    // appelle creer_ticket (récapitulatif à confirmer, rien n'est créé).
+    if (pendingRequest?.delegated) {
+      const { service } = request;
+      const draft = service ? draftFromRequest(pendingRequest.text) : null;
+      return {
+        fallback: missingForCreation({ titre: true, description: true, ...request }),
+        ...(draft
+          ? { fallbackCall: { name: "creer_ticket", args: { ...draft, ...request } } }
+          : {}),
+        retry: service
+          ? `L'utilisateur t'a demandé de rédiger toi-même le titre et la description, et le service est « ${service} » : rédige un titre court et une description d'après sa demande, puis appelle MAINTENANT creer_ticket (l'outil ne crée rien sans sa confirmation et renvoie texte_a_afficher à recopier). Ne lui redemande rien.`
+          : "L'utilisateur te demande de rédiger toi-même le titre et la description : rédige-les d'après sa demande (titre court, description de quelques phrases) et appelle MAINTENANT creer_ticket avec le service qu'il a donné (l'outil ne crée rien sans sa confirmation et renvoie texte_a_afficher à recopier). S'il n'a pas donné le service, demande seulement le service.",
+      };
+    }
     return {
       fallback: missingForCreation(request ?? {}),
       retry:

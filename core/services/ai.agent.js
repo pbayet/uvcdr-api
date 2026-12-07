@@ -21,6 +21,7 @@ import { chatCompletion } from "./ai.service.js";
      reviewReply({ content, executed, messages, user, pageContext }) => null
        | { retry: "consigne" , fallback?: "texte" } | { replace: "texte" }
        | { call: { name, args }, fallback?: "texte" }
+       | { retry, fallbackCall: { name, args }, fallback? }
    - executed : outils réellement exécutés pendant CETTE requête
      ([{ name, args, result }], result = objet renvoyé par run) ;
    - retry : la réponse est écartée et le modèle relancé UNE fois avec la
@@ -31,6 +32,8 @@ import { chatCompletion } from "./ai.service.js";
      (arguments validés par zod comme un appel du modèle), puis le modèle
      reformule à partir du résultat. Pour une demande non ambiguë qu'un
      petit modèle ne transforme pas en appel d'outil. Une fois par requête.
+   - fallbackCall : avec retry, appel fait par le serveur (comme `call`)
+     si le modèle relancé ne s'est toujours pas conformé.
    Sert aux garde-fous déterministes d'un module (ex. ticketing : un petit
    modèle qui annonce une création sans avoir appelé l'outil).
 
@@ -200,8 +203,10 @@ async function executeToolCall(
  *   (ex. AI_CHAT_RESPONSE_FORMAT de @uvcdr/unisson), ajoutées au message
  *   system APRÈS le prompt du module.
  * @param {AbortSignal} [options.signal] Annulation (client déconnecté).
- * @returns {Promise<{ content: string, actions: object[] }>} Texte de la
- *   réponse et actions d'interface demandées par les outils.
+ * @returns {Promise<{ content: string, actions: object[], rejected: object[] }>}
+ *   Texte de la réponse, actions d'interface demandées par les outils et
+ *   réponses du modèle écartées par le garde-fou ({ action, content,
+ *   detail, at }, cf. table AIGUARD).
  */
 export async function runAssistant({
   module,
@@ -233,7 +238,16 @@ export async function runAssistant({
   const addAction = (action) => {
     if (action?.type) actions.set(action.type, action);
   };
-  const result = (content) => ({ content, actions: [...actions.values()] });
+  // Réponses du modèle écartées par le garde-fou (enregistrées avec
+  // l'échange, cf. ai.history.service.js) : { action, content, detail }.
+  const rejected = [];
+  const reject = (action, content, detail) =>
+    rejected.push({ action, content, detail: detail ?? null, at: new Date() });
+  const result = (content) => ({
+    content,
+    actions: [...actions.values()],
+    rejected,
+  });
 
   // Outils exécutés pendant cette requête (cf. reviewReply)
   const executed = [];
@@ -266,20 +280,27 @@ export async function runAssistant({
           pageContext,
         });
         if (review?.replace) {
+          reject("replace", reply.content, review.replace);
           logger.warn(`[AI][${moduleName}] Réponse remplacée par le garde-fou.`);
           return result(review.replace);
         }
-        if (review?.call && !isLastTurn && forcedCallsLeft > 0) {
+        // fallbackCall : appel fait par le serveur quand la relance du
+        // modèle (retry) n'est plus possible.
+        const forced =
+          review?.call ??
+          (review?.retry && reviewsLeft === 0 ? review.fallbackCall : undefined);
+        if (forced && !isLastTurn && forcedCallsLeft > 0) {
           forcedCallsLeft--;
+          reject("call", reply.content, JSON.stringify({ name: forced.name, args: forced.args ?? {} }));
           logger.warn(
-            `[AI][${moduleName}] Garde-fou : appel de ${review.call.name} par le serveur.`,
+            `[AI][${moduleName}] Garde-fou : appel de ${forced.name} par le serveur.`,
           );
           const call = {
             id: `forced_${turn}`,
             type: "function",
             function: {
-              name: review.call.name,
-              arguments: JSON.stringify(review.call.args ?? {}),
+              name: forced.name,
+              arguments: JSON.stringify(forced.args ?? {}),
             },
           };
           conversation.push({ role: "assistant", content: null, tool_calls: [call] });
@@ -295,12 +316,14 @@ export async function runAssistant({
           continue;
         }
         if (review?.call && review.fallback) {
+          reject("fallback", reply.content, review.fallback);
           logger.warn(`[AI][${moduleName}] Réponse remplacée par le garde-fou.`);
           return result(review.fallback);
         }
         if (review?.retry) {
           if (!isLastTurn && reviewsLeft > 0) {
             reviewsLeft--;
+            reject("retry", reply.content, review.retry);
             logger.warn(
               `[AI][${moduleName}] Réponse écartée par le garde-fou, relance du modèle.`,
             );
@@ -311,6 +334,7 @@ export async function runAssistant({
             continue;
           }
           if (review.fallback) {
+            reject("fallback", reply.content, review.fallback);
             logger.warn(`[AI][${moduleName}] Réponse remplacée par le garde-fou.`);
             return result(review.fallback);
           }
