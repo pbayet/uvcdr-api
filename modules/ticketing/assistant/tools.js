@@ -262,9 +262,19 @@ export function numbersInLastReply(messages = []) {
 }
 
 const ORDINAL_WORDS = {
-  premier: 1, premiere: 1, second: 2, seconde: 2, deuxieme: 2,
-  troisieme: 3, quatrieme: 4, cinquieme: 5, sixieme: 6, septieme: 7,
-  huitieme: 8, neuvieme: 9, dixieme: 10,
+  premier: 1,
+  premiere: 1,
+  second: 2,
+  seconde: 2,
+  deuxieme: 2,
+  troisieme: 3,
+  quatrieme: 4,
+  cinquieme: 5,
+  sixieme: 6,
+  septieme: 7,
+  huitieme: 8,
+  neuvieme: 9,
+  dixieme: 10,
 };
 
 function lastUserText(messages = []) {
@@ -392,9 +402,13 @@ export function mentionsStatus(text, status) {
  * mise en attente que l'assistant vient de lui demander.
  */
 export function userRequestedStatus(messages = [], status) {
-  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content;
+  const lastUser = [...messages]
+    .reverse()
+    .find((m) => m.role === "user")?.content;
   if (mentionsStatus(lastUser, status)) return true;
-  const lastReply = [...messages].reverse().find((m) => m.role === "assistant")?.content;
+  const lastReply = [...messages]
+    .reverse()
+    .find((m) => m.role === "assistant")?.content;
   if (!mentionsStatus(lastReply, status)) return false;
   return isAffirmative(lastUser) || status.CODE === WAIT_CODE;
 }
@@ -414,12 +428,14 @@ const rechercherTickets = {
     properties: {
       texte: {
         type: "string",
-        description: "Texte recherché (mots du titre, nom, partie du numéro). Facultatif.",
+        description:
+          "Texte recherché (mots du titre, nom, partie du numéro). Facultatif.",
       },
       statuts: {
         type: "array",
         items: { type: "string" },
-        description: "Statuts à garder (nom ou code, cf. liste des statuts). Facultatif.",
+        description:
+          "Statuts à garder (nom ou code, cf. liste des statuts). Facultatif.",
       },
       service: {
         type: "string",
@@ -488,9 +504,15 @@ const rechercherTickets = {
         !(t.SERVICES ?? []).some((s) => s.SRVID === srv.SRVID)
       )
         return false;
-      if (perimetre === "crees_par_moi" && String(t.CREUSR) !== String(user.USRID))
+      if (
+        perimetre === "crees_par_moi" &&
+        String(t.CREUSR) !== String(user.USRID)
+      )
         return false;
-      if (perimetre === "assignes_a_moi" && String(t.ASGUSR) !== String(user.USRID))
+      if (
+        perimetre === "assignes_a_moi" &&
+        String(t.ASGUSR) !== String(user.USRID)
+      )
         return false;
       if (perimetre === "mes_services" && !t.MYSRV) return false;
       if (words.length) {
@@ -523,7 +545,8 @@ const lireTicket = {
     properties: {
       numero: {
         type: "string",
-        description: "Numéro complet du ticket, tel que renvoyé par un outil ou donné par l'utilisateur.",
+        description:
+          "Numéro complet du ticket, tel que renvoyé par un outil ou donné par l'utilisateur.",
       },
     },
     required: ["numero"],
@@ -587,7 +610,9 @@ const lireTicket = {
       ),
       commentaires_de_statut: (ticket.TRACKCOMMENTS ?? [])
         .slice(-10)
-        .map((t) => compact({ le: frDate(t.CREDAT), texte: plainText(t.CMNT) })),
+        .map((t) =>
+          compact({ le: frDate(t.CREDAT), texte: plainText(t.CMNT) }),
+        ),
       deplacements_possibles: allowedTargetStatuses(
         ticket,
         user.USRID,
@@ -615,7 +640,8 @@ const ouvrirTicket = {
       numero: { type: "string", description: "Numéro complet du ticket." },
       position: {
         type: "integer",
-        description: "Place du ticket dans ta dernière liste : 1 = premier, 2 = deuxième, -1 = dernier.",
+        description:
+          "Place du ticket dans ta dernière liste : 1 = premier, 2 = deuxième, -1 = dernier.",
       },
     },
     additionalProperties: false,
@@ -641,7 +667,8 @@ const ouvrirTicket = {
       return {
         ouvert: false,
         numero: ticket.TCKCOD,
-        message: "Ce ticket est supprimé : il ne peut pas être ouvert à l'écran. Dis-le simplement.",
+        message:
+          "Ce ticket est supprimé : il ne peut pas être ouvert à l'écran. Dis-le simplement.",
       };
     }
 
@@ -728,32 +755,45 @@ const creerTicket = {
   parameters: {
     type: "object",
     properties: {
-      titre: { type: "string", description: "Titre court du ticket (255 caractères max)." },
-      description: { type: "string", description: "Description de la demande ou du problème." },
+      titre: {
+        type: "string",
+        description: "Titre court du ticket (255 caractères max).",
+      },
+      description: {
+        type: "string",
+        description: "Description de la demande ou du problème.",
+      },
       service: {
         type: "string",
         description:
           "Nom du service destinataire (cf. liste des services), ou « mon service » si l'utilisateur le dit.",
       },
-      priorite: { type: "string", description: "Priorité (nom, cf. liste des priorités). Facultatif." },
+      priorite: {
+        type: "string",
+        description: "Priorité (nom, cf. liste des priorités). Facultatif.",
+      },
       demandeur: {
         type: "string",
-        description: "Prénom et nom du demandeur, si ce n'est pas l'utilisateur lui-même. Facultatif.",
+        description:
+          "Prénom et nom du demandeur, si ce n'est pas l'utilisateur lui-même. Facultatif.",
       },
       en_copie: {
         type: "array",
         items: { type: "string" },
-        description: "Prénoms et noms des personnes à mettre en copie. Facultatif.",
+        description:
+          "Prénoms et noms des personnes à mettre en copie. Facultatif.",
       },
       projets: {
         type: "array",
         items: { type: "string" },
-        description: "Noms des projets auxquels rattacher le ticket. Facultatif.",
+        description:
+          "Noms des projets auxquels rattacher le ticket. Facultatif.",
       },
       services_associes: {
         type: "array",
         items: { type: "string" },
-        description: "Autres services à qui attribuer aussi le ticket. Facultatif.",
+        description:
+          "Autres services à qui attribuer aussi le ticket. Facultatif.",
       },
     },
     required: ["titre", "description", "service"],
@@ -767,7 +807,10 @@ const creerTicket = {
     demandeur: z.string().trim().max(150).optional(),
     en_copie: z.array(z.string().trim().min(1).max(150)).max(20).optional(),
     projets: z.array(z.string().trim().min(1).max(150)).max(10).optional(),
-    services_associes: z.array(z.string().trim().min(1).max(100)).max(10).optional(),
+    services_associes: z
+      .array(z.string().trim().min(1).max(100))
+      .max(10)
+      .optional(),
   }),
   canUse: (user) => Boolean(user.USRID),
   async run(args, { user, addAction, messages }) {
@@ -822,7 +865,9 @@ const creerTicket = {
     // En copie : utilisateurs actifs, hors demandeur (comme le formulaire).
     const cc = await resolvePeople(args.en_copie, user);
     if (cc.erreur) return { cree: false, ...cc.erreur };
-    const ccPeople = cc.items.filter((p) => String(p.USRID) !== String(requesterId));
+    const ccPeople = cc.items.filter(
+      (p) => String(p.USRID) !== String(requesterId),
+    );
 
     // Projets : ceux de l'utilisateur liés au service destinataire.
     let projects = [];
@@ -888,7 +933,9 @@ const creerTicket = {
           "Je vais créer ce ticket :",
           `- Titre : « ${titre} »`,
           `- Service : ${srv.NAME}`,
-          extraServices.length ? `- Services associés : ${namesOf(extraServices)}` : null,
+          extraServices.length
+            ? `- Services associés : ${namesOf(extraServices)}`
+            : null,
           pri ? `- Priorité : ${pri.NAME}` : null,
           requester ? `- Demandeur : ${requester.NAME}` : null,
           ccPeople.length ? `- En copie : ${namesOf(ccPeople)}` : null,
@@ -970,12 +1017,17 @@ const deplacerTicket = {
       numero: { type: "string", description: "Numéro complet du ticket." },
       position: {
         type: "integer",
-        description: "Place du ticket dans ta dernière liste : 1 = premier, -1 = dernier.",
+        description:
+          "Place du ticket dans ta dernière liste : 1 = premier, -1 = dernier.",
       },
-      statut: { type: "string", description: "Statut cible (nom ou code, cf. liste des statuts)." },
+      statut: {
+        type: "string",
+        description: "Statut cible (nom ou code, cf. liste des statuts).",
+      },
       commentaire: {
         type: "string",
-        description: "Commentaire du changement de statut (obligatoire pour la mise en attente).",
+        description:
+          "Commentaire du changement de statut (obligatoire pour la mise en attente).",
       },
     },
     required: ["statut"],
