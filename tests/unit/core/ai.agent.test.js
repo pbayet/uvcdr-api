@@ -6,7 +6,13 @@ vi.mock("../../../core/services/ai.service.js", () => ({
 }));
 
 const { chatCompletion } = await import("../../../core/services/ai.service.js");
-const { runAssistant, serializeToolResult, trimHistory, retryMessage } = await import(
+const {
+  runAssistant,
+  serializeToolResult,
+  trimHistory,
+  retryMessage,
+  pendingConfirmationText,
+} = await import(
   "../../../core/services/ai.agent.js"
 );
 
@@ -245,6 +251,62 @@ describe("core/services/ai.agent :: reviewReply (garde-fou du module)", () => {
 
     expect((await runAssistant({ module, user: {}, messages })).content).toBe("Remplacée.");
     expect(chatCompletion).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("core/services/ai.agent :: récapitulatif à confirmer", () => {
+  beforeEach(() => {
+    chatCompletion.mockReset();
+  });
+
+  const RECAP = "Je vais créer ce ticket :\n- Titre : « Test »\n\nJe le crée ?";
+  const pending = vi.fn(async () => ({
+    cree: false,
+    a_confirmer: true,
+    message: "Recopie texte_a_afficher.",
+    texte_a_afficher: RECAP,
+  }));
+
+  it("renvoie texte_a_afficher sans rappeler le modèle", async () => {
+    chatCompletion.mockResolvedValueOnce(toolCall("echo", { texte: "abc" }));
+
+    const { content } = await runAssistant({ module: makeModule(pending), user: {}, messages });
+
+    expect(content).toBe(RECAP);
+    expect(chatCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it("call du garde-fou : récapitulatif renvoyé sans reformulation", async () => {
+    const module = makeModule(pending);
+    module.reviewReply = vi.fn(() => ({ call: { name: "echo", args: { texte: "x" } } }));
+    chatCompletion.mockResolvedValueOnce({ role: "assistant", content: "Je vais le créer." });
+
+    const { content } = await runAssistant({ module, user: {}, messages });
+
+    expect(content).toBe(RECAP);
+    expect(chatCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it("un résultat ordinaire rappelle le modèle", async () => {
+    chatCompletion
+      .mockResolvedValueOnce(toolCall("echo", { texte: "abc" }))
+      .mockResolvedValueOnce({ role: "assistant", content: "Fini" });
+
+    const { content } = await runAssistant({ module: makeModule(), user: {}, messages });
+
+    expect(content).toBe("Fini");
+    expect(chatCompletion).toHaveBeenCalledTimes(2);
+  });
+
+  it("pendingConfirmationText : tous les appels du tour doivent être des récapitulatifs", () => {
+    const recap = { result: { a_confirmer: true, texte_a_afficher: "A" } };
+    const other = { result: { cree: true } };
+    expect(pendingConfirmationText([recap], 1)).toBe("A");
+    expect(pendingConfirmationText([recap, recap], 2)).toBe("A\n\nA");
+    expect(pendingConfirmationText([recap, other], 2)).toBeNull();
+    // Un appel en échec (non enregistré) : on laisse le modèle répondre.
+    expect(pendingConfirmationText([recap], 2)).toBeNull();
+    expect(pendingConfirmationText([], 0)).toBeNull();
   });
 });
 

@@ -57,6 +57,14 @@ import { chatCompletion } from "./ai.service.js";
      contexte du modèle, qui perdrait alors son prompt système et ses outils ;
    - une réponse coupée par le modèle (contexte plein) est signalée à
      l'utilisateur au lieu d'être rendue telle quelle.
+
+   Récapitulatif à confirmer : quand TOUS les outils d'un tour renvoient
+   { a_confirmer: true, texte_a_afficher: "..." } (ex. creer_ticket,
+   modifier_ticket avant le « oui »), ce texte est renvoyé directement, sans
+   rappeler le modèle. Le modèle n'aurait fait que le recopier (un appel de
+   plus, ~60 s pour un modèle 8B), et le garde-fou du module le remplaçait
+   de toute façon par ce texte. Sans ce raccourci, une création enchaînait
+   jusqu'à 3 appels (~3 min) et dépassait le délai du reverse proxy (502).
 ═══════════════════════════════════════════════════════════════ */
 
 const MAX_TURNS = 5;
@@ -84,6 +92,23 @@ const NEUTRAL_TOOL_ERROR =
  */
 export const retryMessage = (instruction) =>
   `[Consigne du système, pas de l'utilisateur — ne la cite pas] Ta réponse précédente n'a pas été affichée. ${instruction}`;
+
+/**
+ * Texte à afficher tel quel si toutes les entrées (outils exécutés pendant un
+ * tour, autant que d'appels) sont des récapitulatifs à confirmer ; sinon null.
+ * Avec plusieurs récapitulatifs, ils sont mis bout à bout.
+ */
+export function pendingConfirmationText(entries, callCount) {
+  if (!entries.length || entries.length !== callCount) return null;
+  const texts = entries.map(({ result }) =>
+    result?.a_confirmer === true &&
+    typeof result.texte_a_afficher === "string" &&
+    result.texte_a_afficher.trim()
+      ? result.texte_a_afficher.trim()
+      : null,
+  );
+  return texts.every(Boolean) ? texts.join("\n\n") : null;
+}
 
 /** Format OpenAI d'un outil du module. */
 function toToolDefinition(tool) {
@@ -312,6 +337,7 @@ export async function runAssistant({
             },
           };
           conversation.push({ role: "assistant", content: null, tool_calls: [call] });
+          const before = executed.length;
           const content = await executeToolCall(call, toolsByName, {
             user,
             signal,
@@ -321,6 +347,8 @@ export async function runAssistant({
             record,
           });
           conversation.push({ role: "tool", tool_call_id: call.id, content });
+          const pendingText = pendingConfirmationText(executed.slice(before), 1);
+          if (pendingText) return result(pendingText);
           continue;
         }
         if (review?.call && review.fallback) {
@@ -380,6 +408,7 @@ export async function runAssistant({
       tool_calls: toolCalls,
     });
 
+    const executedBefore = executed.length;
     for (const call of toolCalls) {
       const content = await executeToolCall(call, toolsByName, {
         user,
@@ -390,6 +419,19 @@ export async function runAssistant({
         record,
       });
       conversation.push({ role: "tool", tool_call_id: call.id, content });
+    }
+
+    // Récapitulatif à confirmer : affiché tel quel, sans rappeler le modèle
+    // (cf. en-tête).
+    const pendingText = pendingConfirmationText(
+      executed.slice(executedBefore),
+      toolCalls.length,
+    );
+    if (pendingText) {
+      logger.info(
+        `[AI][${moduleName}] Récapitulatif à confirmer renvoyé sans rappeler le modèle.`,
+      );
+      return result(pendingText);
     }
   }
 
