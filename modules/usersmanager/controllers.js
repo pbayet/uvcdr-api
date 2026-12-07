@@ -5,6 +5,7 @@ import * as functionsUtils from "../../core/utils/functions.utils.js";
 import * as filesServices from "../files/services.js";
 import * as v from "./validators.js";
 import * as assistant from "./assistant.js";
+import { getAiHistoryRetentionDays } from "../../core/config/aiHistory.config.js";
 import { utcToParisIso } from "../../core/utils/dates.utils.js";
 import { logger } from "../../config/logger.config.js";
 import { broadcastToAll } from "../../config/websocket/wsManager.js";
@@ -829,6 +830,29 @@ export async function getUserAssistantConversations(req) {
     search: SEARCH || undefined,
     appcode: APPCOD || undefined,
   });
+}
+
+/**
+ * GET /global/assistant/stats — usage d'Unisson, toutes applications
+ * confondues, sur l'historique conservé (page Statistiques). Agrégats
+ * uniquement, plus le titre des dernières conversations.
+ */
+export async function getAssistantStats(req) {
+  assertManager(req);
+
+  const stats = await assistant.getAssistantStats();
+  const iso = (d) =>
+    d instanceof Date && !Number.isNaN(d.getTime()) ? d.toISOString() : null;
+  const day = (d) => (d instanceof Date ? d.toISOString().slice(0, 10) : d);
+
+  return {
+    retentionDays: getAiHistoryRetentionDays(),
+    ...stats,
+    totals: { ...stats.totals, FIRST_MESSAGE: iso(stats.totals.FIRST_MESSAGE) },
+    daily: stats.daily.map((d) => ({ ...d, DAY: day(d.DAY) })),
+    users: stats.users.map((u) => ({ ...u, LAST_ACTIVITY: iso(u.LAST_ACTIVITY) })),
+    recent: stats.recent.map((c) => ({ ...c, UPDDAT: iso(c.UPDDAT) })),
+  };
 }
 
 /** GET /user/assistant/conversation?USRID&CONVID */

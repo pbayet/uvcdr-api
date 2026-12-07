@@ -173,6 +173,18 @@ router.get(
 );
 
 router.get(
+  "/global/assistant/stats",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.getAssistantStats(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
   "/user/assistant/conversation",
   authMiddlewares.authVerifyMiddleware,
   async (req, res, next) => {

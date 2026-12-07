@@ -115,3 +115,53 @@ describe("modules/usersmanager/controllers :: conversations Unisson", () => {
     ).rejects.toThrow();
   });
 });
+
+describe("modules/usersmanager/assistant :: getAssistantStats", () => {
+  it("agrège toutes applications confondues et normalise les valeurs", async () => {
+    const day = new Date(Date.UTC(2026, 11, 7));
+    const last = new Date("2026-12-07T10:00:00Z");
+    runQuery.mockImplementation(async ({ query: text }) => {
+      if (text.includes("AVG_QUESTION_LENGTH"))
+        return { recordset: [{ CONVERSATIONS: 3, USERS: 2, USERS_7D: 1, QUESTIONS: 5, ANSWERS: 5, AVG_QUESTION_LENGTH: 40, AVG_ANSWER_LENGTH: 800, FIRST_MESSAGE: day }] };
+      if (text.includes("MEDIAN_RESPONSE_MS")) return { recordset: [] };
+      if (text.includes("GROUP BY APPCOD"))
+        return { recordset: [{ APPCOD: "FSA", CONVERSATIONS: 3, USERS: 2, QUESTIONS: 5, AVG_RESPONSE_MS: 4200 }] };
+      if (text.includes("AS DAY")) return { recordset: [{ DAY: day, QUESTIONS: 5, USERS: 2, CONVERSATIONS: 3 }] };
+      if (text.includes("AS WEEKDAY")) return { recordset: [{ WEEKDAY: 0, HOUR: 9, QUESTIONS: 5 }] };
+      if (text.includes("GROUP BY QUESTIONS")) return { recordset: [{ QUESTIONS: 1, COUNT: 2 }] };
+      if (text.includes("GROUP BY USRID"))
+        return { recordset: [{ USRID: 42, CONVERSATIONS: 2, QUESTIONS: 4, APPS: "FSA,TCK", LAST_ACTIVITY: last }] };
+      return { recordset: [{ CONVID: CONVID.toUpperCase(), USRID: 42, APPCOD: "FSA", TITLE: "Titre", QUESTIONS: 2, UPDDAT: last }] };
+    });
+
+    const res = await assistant.getAssistantStats();
+
+    expect(runQuery.mock.calls.every(([o]) => o.dbConnectionName === "aiassistant")).toBe(true);
+    expect(runQuery.mock.calls.every(([o]) => !o.query.includes("@USRID"))).toBe(true);
+    expect(res.totals).toMatchObject({ CONVERSATIONS: 3, QUESTIONS: 5, AVG_RESPONSE_MS: null });
+    expect(res.byApp[0]).toMatchObject({ APPCOD: "FSA", AVG_RESPONSE_MS: 4200 });
+    expect(res.users[0].APPS).toEqual(["FSA", "TCK"]);
+    expect(res.recent[0].id).toBe(CONVID);
+  });
+});
+
+describe("modules/usersmanager/controllers :: getAssistantStats", () => {
+  it("refuse un utilisateur non gestionnaire", async () => {
+    await expect(controllers.getAssistantStats(buildReq(user, {}))).rejects.toThrow(
+      "ACCESS_DENIED_WO_LOGOUT",
+    );
+    expect(runQuery).not.toHaveBeenCalled();
+  });
+
+  it("renvoie les dates en ISO et la durée de conservation", async () => {
+    runQuery.mockImplementation(async ({ query: text }) =>
+      text.includes("AS DAY")
+        ? { recordset: [{ DAY: new Date(Date.UTC(2026, 11, 7)), QUESTIONS: 1, USERS: 1, CONVERSATIONS: 1 }] }
+        : { recordset: [] },
+    );
+    const res = await controllers.getAssistantStats(buildReq(admin, {}));
+    expect(res.daily[0].DAY).toBe("2026-12-07");
+    expect(res.retentionDays).toBeGreaterThan(0);
+    expect(res.totals.FIRST_MESSAGE).toBeNull();
+  });
+});

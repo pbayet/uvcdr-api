@@ -107,3 +107,190 @@ export async function getUserConversation(USRID, conversationId) {
     createdAt: row.CREDAT,
   }));
 }
+
+/* ═══════════════════════════════════════════════════════════════
+   Statistiques d'usage d'Unisson (onglet « Unisson » de la page
+   Statistiques de users-manager), toutes applications confondues.
+
+   Portée : tout ce qui est encore en base, soit les conversations actives
+   sur la durée de conservation (AI_HISTORY_RETENTION_DAYS). Dates stockées
+   en UTC (SYSUTCDATETIME) : jours et heures calculés en heure de Paris.
+═══════════════════════════════════════════════════════════════ */
+
+/** Nombre de dernières conversations renvoyées. */
+const STATS_RECENT_LIMIT = 10;
+/**
+ * Délai de réponse au-delà duquel le couple question / réponse est ignoré
+ * (date de question incohérente, échange interrompu…).
+ */
+const STATS_MAX_RESPONSE_SECONDS = 600;
+
+/** Colonne datetime2 UTC → heure murale de Paris. */
+const PARIS = (col) =>
+  `CAST(${col} AT TIME ZONE 'UTC' AT TIME ZONE 'Romance Standard Time' AS datetime2(0))`;
+
+/**
+ * M  : messages avec le suivant de la même conversation (LEAD) ;
+ * R  : délais question → réponse ;
+ * CS : résumé par conversation (questions, cumul des délais de réponse).
+ */
+const CONV_SUMMARY_CTE = `
+  WITH M AS (
+    SELECT m.CONVID, m.ROLE, m.CREDAT,
+      LEAD(m.ROLE)   OVER (PARTITION BY m.CONVID ORDER BY m.MSGID) AS NEXT_ROLE,
+      LEAD(m.CREDAT) OVER (PARTITION BY m.CONVID ORDER BY m.MSGID) AS NEXT_DAT
+    FROM dbo.AIMSG m
+  ),
+  R AS (
+    SELECT CONVID, CAST(DATEDIFF(millisecond, CREDAT, NEXT_DAT) AS float) AS MS
+    FROM M
+    WHERE ROLE = 'user' AND NEXT_ROLE = 'assistant'
+      AND NEXT_DAT >= CREDAT
+      AND NEXT_DAT < DATEADD(second, ${STATS_MAX_RESPONSE_SECONDS}, CREDAT)
+  ),
+  CS AS (
+    SELECT c.CONVID, c.APPCOD, c.USRID, c.TITLE, c.CREDAT, c.UPDDAT,
+      (SELECT COUNT(*) FROM dbo.AIMSG q WHERE q.CONVID = c.CONVID AND q.ROLE = 'user') AS QUESTIONS,
+      (SELECT SUM(r.MS) FROM R r WHERE r.CONVID = c.CONVID) AS RT_SUM,
+      (SELECT COUNT(*) FROM R r WHERE r.CONVID = c.CONVID) AS RT_COUNT
+    FROM dbo.AICONV c
+  )`;
+
+const toNumberOrNull = (v) =>
+  v === null || v === undefined ? null : Number(v);
+
+/**
+ * Indicateurs agrégés d'usage de l'assistant (aucun contenu de message, à
+ * part le titre des dernières conversations).
+ */
+export async function getAssistantStats() {
+  const rows = (text) => query(text).then((r) => r?.recordset ?? []);
+
+  const [totals, response, byApp, daily, byWeekdayHour, lengths, users, recent] =
+    await Promise.all([
+      rows(`
+        SELECT
+          (SELECT COUNT(*) FROM dbo.AICONV) AS CONVERSATIONS,
+          (SELECT COUNT(DISTINCT USRID) FROM dbo.AICONV) AS USERS,
+          (SELECT COUNT(DISTINCT USRID) FROM dbo.AICONV
+             WHERE UPDDAT >= DATEADD(day, -7, SYSUTCDATETIME())) AS USERS_7D,
+          (SELECT COUNT(*) FROM dbo.AIMSG WHERE ROLE = 'user') AS QUESTIONS,
+          (SELECT COUNT(*) FROM dbo.AIMSG WHERE ROLE = 'assistant') AS ANSWERS,
+          (SELECT AVG(CAST(LEN(CONTENT) AS float)) FROM dbo.AIMSG WHERE ROLE = 'user') AS AVG_QUESTION_LENGTH,
+          (SELECT AVG(CAST(LEN(CONTENT) AS float)) FROM dbo.AIMSG WHERE ROLE = 'assistant') AS AVG_ANSWER_LENGTH,
+          (SELECT MIN(CREDAT) FROM dbo.AIMSG) AS FIRST_MESSAGE`),
+
+      rows(`${CONV_SUMMARY_CTE}
+        SELECT TOP (1)
+          AVG(MS) OVER () AS AVG_RESPONSE_MS,
+          PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY MS) OVER () AS MEDIAN_RESPONSE_MS
+        FROM R`),
+
+      rows(`${CONV_SUMMARY_CTE}
+        SELECT APPCOD,
+          COUNT(*) AS CONVERSATIONS,
+          COUNT(DISTINCT USRID) AS USERS,
+          SUM(QUESTIONS) AS QUESTIONS,
+          SUM(RT_SUM) / NULLIF(SUM(RT_COUNT), 0) AS AVG_RESPONSE_MS
+        FROM CS
+        GROUP BY APPCOD
+        ORDER BY SUM(QUESTIONS) DESC`),
+
+      rows(`
+        SELECT CAST(${PARIS("m.CREDAT")} AS date) AS DAY,
+          COUNT(*) AS QUESTIONS,
+          COUNT(DISTINCT c.USRID) AS USERS,
+          COUNT(DISTINCT c.CONVID) AS CONVERSATIONS
+        FROM dbo.AIMSG m
+        INNER JOIN dbo.AICONV c ON c.CONVID = m.CONVID
+        WHERE m.ROLE = 'user'
+        GROUP BY CAST(${PARIS("m.CREDAT")} AS date)
+        ORDER BY DAY`),
+
+      // WEEKDAY : 0 = lundi … 6 = dimanche, quel que soit @@DATEFIRST.
+      rows(`
+        SELECT (DATEPART(weekday, D) + @@DATEFIRST + 5) % 7 AS WEEKDAY,
+          DATEPART(hour, D) AS HOUR,
+          COUNT(*) AS QUESTIONS
+        FROM (SELECT ${PARIS("CREDAT")} AS D FROM dbo.AIMSG WHERE ROLE = 'user') t
+        GROUP BY (DATEPART(weekday, D) + @@DATEFIRST + 5) % 7, DATEPART(hour, D)`),
+
+      rows(`${CONV_SUMMARY_CTE}
+        SELECT QUESTIONS, COUNT(*) AS COUNT
+        FROM CS
+        GROUP BY QUESTIONS
+        ORDER BY QUESTIONS`),
+
+      rows(`${CONV_SUMMARY_CTE}
+        SELECT USRID,
+          COUNT(*) AS CONVERSATIONS,
+          SUM(QUESTIONS) AS QUESTIONS,
+          MAX(UPDDAT) AS LAST_ACTIVITY,
+          (SELECT STRING_AGG(a.APPCOD, ',') FROM (
+             SELECT DISTINCT x.APPCOD FROM dbo.AICONV x WHERE x.USRID = CS.USRID
+           ) a) AS APPS
+        FROM CS
+        GROUP BY USRID
+        ORDER BY SUM(QUESTIONS) DESC`),
+
+      rows(`${CONV_SUMMARY_CTE}
+        SELECT TOP (${STATS_RECENT_LIMIT}) CONVID, USRID, APPCOD, TITLE, QUESTIONS, UPDDAT
+        FROM CS
+        ORDER BY UPDDAT DESC`),
+    ]);
+
+  const t = totals[0] ?? {};
+  const r = response[0] ?? {};
+
+  return {
+    totals: {
+      CONVERSATIONS: Number(t.CONVERSATIONS ?? 0),
+      USERS: Number(t.USERS ?? 0),
+      USERS_7D: Number(t.USERS_7D ?? 0),
+      QUESTIONS: Number(t.QUESTIONS ?? 0),
+      ANSWERS: Number(t.ANSWERS ?? 0),
+      AVG_QUESTION_LENGTH: toNumberOrNull(t.AVG_QUESTION_LENGTH),
+      AVG_ANSWER_LENGTH: toNumberOrNull(t.AVG_ANSWER_LENGTH),
+      AVG_RESPONSE_MS: toNumberOrNull(r.AVG_RESPONSE_MS),
+      MEDIAN_RESPONSE_MS: toNumberOrNull(r.MEDIAN_RESPONSE_MS),
+      FIRST_MESSAGE: t.FIRST_MESSAGE ?? null,
+    },
+    byApp: byApp.map((a) => ({
+      APPCOD: a.APPCOD,
+      CONVERSATIONS: Number(a.CONVERSATIONS ?? 0),
+      USERS: Number(a.USERS ?? 0),
+      QUESTIONS: Number(a.QUESTIONS ?? 0),
+      AVG_RESPONSE_MS: toNumberOrNull(a.AVG_RESPONSE_MS),
+    })),
+    daily: daily.map((d) => ({
+      DAY: d.DAY,
+      QUESTIONS: Number(d.QUESTIONS ?? 0),
+      USERS: Number(d.USERS ?? 0),
+      CONVERSATIONS: Number(d.CONVERSATIONS ?? 0),
+    })),
+    byWeekdayHour: byWeekdayHour.map((h) => ({
+      WEEKDAY: Number(h.WEEKDAY),
+      HOUR: Number(h.HOUR),
+      QUESTIONS: Number(h.QUESTIONS ?? 0),
+    })),
+    conversationLengths: lengths.map((l) => ({
+      QUESTIONS: Number(l.QUESTIONS ?? 0),
+      COUNT: Number(l.COUNT ?? 0),
+    })),
+    users: users.map((u) => ({
+      USRID: Number(u.USRID),
+      CONVERSATIONS: Number(u.CONVERSATIONS ?? 0),
+      QUESTIONS: Number(u.QUESTIONS ?? 0),
+      APPS: u.APPS ? String(u.APPS).split(",") : [],
+      LAST_ACTIVITY: u.LAST_ACTIVITY ?? null,
+    })),
+    recent: recent.map((c) => ({
+      id: String(c.CONVID ?? "").toLowerCase(),
+      USRID: Number(c.USRID),
+      APPCOD: c.APPCOD,
+      TITLE: c.TITLE,
+      QUESTIONS: Number(c.QUESTIONS ?? 0),
+      UPDDAT: c.UPDDAT,
+    })),
+  };
+}
