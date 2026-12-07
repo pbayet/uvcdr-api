@@ -185,6 +185,18 @@ router.get(
 );
 
 router.get(
+  "/global/assistant/export",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.getAssistantExport(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
   "/user/assistant/conversation",
   authMiddlewares.authVerifyMiddleware,
   async (req, res, next) => {

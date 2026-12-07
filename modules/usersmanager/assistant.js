@@ -294,3 +294,114 @@ export async function getAssistantStats() {
     })),
   };
 }
+
+/* ═══════════════════════════════════════════════════════════════
+   Export des conversations (module « Enrichir Unisson » de l'onglet
+   Unisson de la page Statistiques de users-manager)
+
+   Messages (AIMSG) d'une période, avec leur conversation (AICONV), et les
+   réponses écartées par le garde-fou (AIGUARD) rattachées à ces messages.
+   Le front en fait un CSV joint à un prompt destiné à un LLM, qui en tire
+   les connaissances à ajouter à la table AIKNOW.
+
+   Période : messages dont CREDAT ∈ [from, to[ (UTC). Seul l'historique non
+   purgé est disponible (AI_HISTORY_RETENTION_DAYS).
+═══════════════════════════════════════════════════════════════ */
+
+/** Nombre max de messages exportés (au-delà : `truncated: true`). */
+export const EXPORT_MAX_MESSAGES = 20000;
+
+/**
+ * @param {{ from: Date, to: Date, appcodes?: string[] }} options
+ * @returns {Promise<{ messages: object[], guards: object[], knowledge: object[], truncated: boolean }>}
+ */
+export async function exportAssistantConversations({ from, to, appcodes = [] }) {
+  const inputs = {
+    FROM: { type: sql.DateTime2(3), value: from },
+    TO: { type: sql.DateTime2(3), value: to },
+  };
+  const conditions = ["m.CREDAT >= @FROM", "m.CREDAT < @TO"];
+  if (appcodes.length) {
+    const names = appcodes.map((code, i) => {
+      inputs[`APP${i}`] = { type: sql.VarChar(20), value: code };
+      return `@APP${i}`;
+    });
+    conditions.push(`c.APPCOD IN (${names.join(", ")})`);
+  }
+  const where = conditions.join(" AND ");
+
+  const [messagesResult, guardsResult, knowledgeResult] = await Promise.all([
+    query(
+      `
+      SELECT TOP (${EXPORT_MAX_MESSAGES + 1})
+        m.MSGID, m.CONVID, m.ROLE, m.CONTENT, m.CREDAT,
+        c.APPCOD, c.USRID, c.TITLE
+      FROM dbo.AIMSG m
+      INNER JOIN dbo.AICONV c ON c.CONVID = m.CONVID
+      WHERE ${where}
+      ORDER BY c.CREDAT, m.CONVID, m.MSGID`,
+      inputs,
+    ),
+    query(
+      `
+      SELECT g.GRDID, g.MSGID, g.ACTION, g.CONTENT, g.DETAIL, g.CREDAT
+      FROM dbo.AIGUARD g
+      INNER JOIN dbo.AIMSG m ON m.MSGID = g.MSGID
+      INNER JOIN dbo.AICONV c ON c.CONVID = m.CONVID
+      WHERE ${where}
+      ORDER BY g.MSGID, g.GRDID`,
+      inputs,
+    ),
+    // Connaissances déjà en base (pour éviter les doublons), si la table
+    // AIKNOW a été créée.
+    query(
+      `
+      IF OBJECT_ID(N'dbo.AIKNOW', N'U') IS NOT NULL
+        SELECT KNWID, APPCOD, CATEGORY, SUBJECT, CONTENT
+        FROM dbo.AIKNOW
+        WHERE ACTIVE = 1
+        ORDER BY APPCOD, CATEGORY, SUBJECT
+      ELSE
+        SELECT TOP (0) CAST(NULL AS int) AS KNWID`,
+    ),
+  ]);
+
+  const rows = messagesResult?.recordset ?? [];
+  const truncated = rows.length > EXPORT_MAX_MESSAGES;
+  const messages = (truncated ? rows.slice(0, EXPORT_MAX_MESSAGES) : rows).map(
+    (row) => ({
+      MSGID: String(row.MSGID),
+      CONVID: String(row.CONVID ?? "").toLowerCase(),
+      APPCOD: row.APPCOD,
+      USRID: Number(row.USRID),
+      TITLE: row.TITLE,
+      ROLE: row.ROLE,
+      CONTENT: row.CONTENT,
+      CREDAT: row.CREDAT,
+    }),
+  );
+
+  const exported = new Set(messages.map((m) => m.MSGID));
+  const guards = (guardsResult?.recordset ?? [])
+    .map((row) => ({
+      GRDID: String(row.GRDID),
+      MSGID: String(row.MSGID),
+      ACTION: row.ACTION,
+      CONTENT: row.CONTENT,
+      DETAIL: row.DETAIL ?? null,
+      CREDAT: row.CREDAT,
+    }))
+    .filter((g) => exported.has(g.MSGID));
+
+  const knowledge = (knowledgeResult?.recordset ?? [])
+    .filter((row) => row.KNWID != null)
+    .map((row) => ({
+      KNWID: Number(row.KNWID),
+      APPCOD: row.APPCOD ?? null,
+      CATEGORY: row.CATEGORY,
+      SUBJECT: row.SUBJECT,
+      CONTENT: row.CONTENT,
+    }));
+
+  return { messages, guards, knowledge, truncated };
+}

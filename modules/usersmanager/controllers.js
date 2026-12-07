@@ -862,6 +862,38 @@ export async function getAssistantStats(req) {
   };
 }
 
+/**
+ * GET /global/assistant/export?FROM&TO[&APPCODS] — messages et réponses
+ * écartées par le garde-fou sur une période (module « Enrichir Unisson »).
+ */
+export async function getAssistantExport(req) {
+  assertManager(req);
+
+  const { FROM, TO, APPCODS } = v.assistantExportQuerySchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
+  );
+
+  const iso = (d) =>
+    d instanceof Date && !Number.isNaN(d.getTime()) ? d.toISOString() : null;
+  const data = await assistant.exportAssistantConversations({
+    from: FROM,
+    to: TO,
+    appcodes: APPCODS,
+  });
+
+  return {
+    from: FROM.toISOString(),
+    to: TO.toISOString(),
+    appcodes: APPCODS,
+    retentionDays: getAiHistoryRetentionDays(),
+    maxMessages: assistant.EXPORT_MAX_MESSAGES,
+    truncated: data.truncated,
+    messages: data.messages.map((m) => ({ ...m, CREDAT: iso(m.CREDAT) })),
+    guards: data.guards.map((g) => ({ ...g, CREDAT: iso(g.CREDAT) })),
+    knowledge: data.knowledge,
+  };
+}
+
 /** GET /user/assistant/conversation?USRID&CONVID */
 export async function getUserAssistantConversation(req) {
   assertManager(req);

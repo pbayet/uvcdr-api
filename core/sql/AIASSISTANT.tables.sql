@@ -17,6 +17,20 @@
    - DETAIL  : consigne de relance, appel d'outil (JSON) ou texte de
                remplacement.
 
+   AIKNOW : connaissances complémentaires de l'assistant (personnes et
+   services, vocabulaire maison, règles…), tirées de l'analyse des
+   conversations (module « Enrichir Unisson » de la page Statistiques de
+   users-manager : export CSV + prompt, le LLM rédige les INSERT). Non
+   purgée : elle n'est pas liée à la conservation de l'historique.
+   - APPCOD   : application concernée (AICONV.APPCOD, ex. 'TCK'), NULL =
+                toutes les applications.
+   - CATEGORY : PERSONNE, SERVICE, VOCABULAIRE, REGLE, PROCEDURE, AUTRE.
+   - SUBJECT  : ce sur quoi porte la connaissance (« Cédric », « compta »…).
+   - CONTENT  : la connaissance, rédigée pour être donnée telle quelle au
+                modèle (une ou deux phrases).
+   - SOURCE   : justification (conversations d'origine, extrait…).
+   - ACTIVE   : 0 = écartée sans être supprimée.
+
    - CONVID  : identifiant généré par le chat (@uvcdr/unisson, crypto.randomUUID).
    - TITLE   : première question, tronquée (~80 caractères).
    - PREVIEW : début de la dernière réponse, sans Markdown (liste de l'historique).
@@ -36,6 +50,7 @@
    - IX_AIMSG_CONVID_MSGID         : messages d'une conversation, dans l'ordre.
    - IX_AIGUARD_MSGID              : réponses écartées d'un message.
    - IX_AIGUARD_CREDAT             : analyse par période.
+   - IX_AIKNOW_APPCOD_ACTIVE       : connaissances d'une application.
 
    Script rejouable : crée la base si besoin, puis les tables si elles
    n'existent pas. L'utilisateur SQL de l'API (DB_USER) doit ensuite avoir
@@ -135,5 +150,33 @@ BEGIN
         @value = N'Réponses de l''assistant IA Unisson écartées par le garde-fou (rattachées à la réponse affichée)',
         @level0type = N'SCHEMA', @level0name = N'dbo',
         @level1type = N'TABLE',  @level1name = N'AIGUARD';
+END
+GO
+
+IF OBJECT_ID(N'dbo.AIKNOW', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[AIKNOW](
+        [KNWID]    [int] IDENTITY(1,1) NOT NULL,
+        [APPCOD]   [varchar](20) NULL,
+        [CATEGORY] [varchar](20) NOT NULL,
+        [SUBJECT]  [nvarchar](200) NOT NULL,
+        [CONTENT]  [nvarchar](2000) NOT NULL,
+        [SOURCE]   [nvarchar](1000) NULL,
+        [ACTIVE]   [bit] NOT NULL CONSTRAINT [DF_AIKNOW_ACTIVE] DEFAULT (1),
+        [CREDAT]   [datetime2](3) NOT NULL CONSTRAINT [DF_AIKNOW_CREDAT] DEFAULT (SYSUTCDATETIME()),
+        [UPDDAT]   [datetime2](3) NOT NULL CONSTRAINT [DF_AIKNOW_UPDDAT] DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT [PK_AIKNOW] PRIMARY KEY CLUSTERED ([KNWID] ASC),
+        CONSTRAINT [CK_AIKNOW_CATEGORY] CHECK ([CATEGORY] IN ('PERSONNE', 'SERVICE', 'VOCABULAIRE', 'REGLE', 'PROCEDURE', 'AUTRE'))
+    );
+
+    CREATE NONCLUSTERED INDEX [IX_AIKNOW_APPCOD_ACTIVE]
+        ON [dbo].[AIKNOW] ([APPCOD], [ACTIVE])
+        INCLUDE ([CATEGORY], [SUBJECT]);
+
+    EXEC sys.sp_addextendedproperty
+        @name = N'MS_Description',
+        @value = N'Connaissances complémentaires de l''assistant IA Unisson, tirées de l''analyse des conversations',
+        @level0type = N'SCHEMA', @level0name = N'dbo',
+        @level1type = N'TABLE',  @level1name = N'AIKNOW';
 END
 GO

@@ -305,6 +305,41 @@ export const userConversationsQuerySchema = z.object({
   APPCOD: z.string().trim().max(20).optional(),
 });
 
+/**
+ * GET /global/assistant/export — conversations et réponses écartées par le
+ * garde-fou sur une période (FROM inclus, TO exclu), éventuellement
+ * restreintes à quelques applications (APPCODS : "FSA,TCK" ou tableau).
+ */
+export const assistantExportQuerySchema = z
+  .object({
+    FROM: optionalDate,
+    TO: optionalDate,
+    APPCODS: z
+      .union([z.array(z.string()), z.string()])
+      .nullish()
+      .transform((v) =>
+        [
+          ...new Set(
+            (Array.isArray(v) ? v : String(v ?? "").split(","))
+              .map((s) => String(s).trim().toUpperCase())
+              .filter(Boolean),
+          ),
+        ].slice(0, 50),
+      )
+      .refine((codes) => codes.every((c) => c.length <= 20), {
+        message: "Code d'application invalide.",
+      }),
+  })
+  .transform(({ FROM, TO, APPCODS }) => {
+    const to = TO ?? new Date();
+    const from = FROM ?? new Date(to.getTime() - 30 * 86_400_000);
+    return { FROM: from, TO: to, APPCODS };
+  })
+  .refine((d) => d.FROM < d.TO, { message: "FROM doit être antérieure à TO." })
+  .refine((d) => d.TO.getTime() - d.FROM.getTime() <= 366 * 86_400_000, {
+    message: "Période limitée à un an.",
+  });
+
 /** GET /user/assistant/conversation — messages d'une conversation. */
 export const userConversationQuerySchema = z.object({
   USRID: z.coerce.number().int("USRID est obligatoire.").positive(),
