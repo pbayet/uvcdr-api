@@ -154,7 +154,12 @@ export async function getHomeApplications(req) {
     : await services.getUserById(getUserIdentity(req).USRID);
   const formattedUsers = await utils.formatUsers(rawUsers);
 
-  const applications = await services.getHomeApplications(formattedUsers[0]);
+  // Les services (APPTYP = 'SERVICE', ex. Unisson) portent des droits mais
+  // ne s'ouvrent pas : ni tuile sur le portail, ni « Changer d'application ».
+  const applications = await services.getHomeApplications(
+    formattedUsers[0],
+    await services.getServiceAppCodes(),
+  );
   return withHomeDocuments(applications);
 }
 
@@ -614,6 +619,7 @@ export async function upsertApplication(req) {
     DOCLNK,
     IMGLNK,
     ACTIVE,
+    APPTYP,
   } = v.upsertApplicationSchema.parse(
     (await requestUtils.getRequestParams(req)).params,
   );
@@ -632,6 +638,7 @@ export async function upsertApplication(req) {
     IMGLNK,
     ACTIVE,
     0,
+    APPTYP,
   );
 
   broadcastUsersManager(

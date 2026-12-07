@@ -39,6 +39,21 @@ vi.mock("../../../../core/services/mail.service.js", () => ({
 
 const { runAssistant } = await import("../../../../core/services/ai.agent.js");
 const controllers = await import("../../../../modules/fsa/controllers.js");
+const usersServices = await import("../../../../modules/usersmanager/services.js");
+const { clearAssistantAccessCache } = await import(
+  "../../../../core/services/ai.access.js"
+);
+
+/** Ligne sp_GetUsers_JSON avec (ou sans) droit sur Unisson (UNS). */
+const userRow = (unissonLevel = { PRMNAM: "DEV", PRMLVL: 1 }) => ({
+  USRID: 12,
+  USRACTV: true,
+  PERMISSIONS: JSON.stringify(
+    unissonLevel
+      ? [{ APPID: 99, APPCOD: "UNS", ACTIVE: true, PERMISSION: JSON.stringify(unissonLevel) }]
+      : [],
+  ),
+});
 const { getHistoryOwner } = await import(
   "../../../../modules/fsa/assistant/history.js"
 );
@@ -72,6 +87,9 @@ const chatBody = (overrides = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearAssistantAccessCache();
+  usersServices.getUserById.mockResolvedValue([userRow()]);
+  usersServices.getUserByEmail.mockResolvedValue([userRow()]);
   runAssistant.mockResolvedValue({ content: "Le dossier est validé.", actions: [] });
   history.saveExchange.mockResolvedValue(true);
 });
@@ -191,13 +209,24 @@ describe("modules/fsa/controllers :: postAssistantChat", () => {
     expect(runAssistant).not.toHaveBeenCalled();
   });
 
-  it("réservé aux DEV de l'application FSA", async () => {
+  it("réservé aux utilisateurs ayant un droit sur Unisson", async () => {
+    usersServices.getUserById.mockResolvedValue([userRow(null)]);
     await expect(
       controllers.postAssistantChat(
-        buildReq({ payload: { ...devPayload(), permission: "USER" }, body: chatBody() }),
+        buildReq({ body: chatBody() }),
         new AbortController().signal,
       ),
     ).rejects.toThrow("ACCESS_DENIED_WO_LOGOUT");
+  });
+
+  it("simulation d'utilisateur : c'est le droit Unisson du développeur qui compte", async () => {
+    usersServices.getUserById.mockResolvedValue([userRow(null)]);
+    await controllers.postAssistantChat(
+      buildReq({ payload: impersonatedPayload(), body: chatBody() }),
+      new AbortController().signal,
+    );
+    expect(usersServices.getUserByEmail).toHaveBeenCalledWith("dev@union-vignerons.com");
+    expect(runAssistant).toHaveBeenCalled();
   });
 });
 

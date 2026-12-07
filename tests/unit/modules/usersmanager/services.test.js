@@ -78,6 +78,18 @@ describe("modules/usersmanager/services :: getHomeApplications (logique pure, sa
     expect(result.map((r) => r.APPCOD)).toEqual(["D"]);
   });
 
+  it("exclut les services (ex. Unisson) de l'accueil", async () => {
+    const user = {
+      PERMISSIONS: [
+        { APPCOD: "FSA", PRMLVL: 4 },
+        { APPCOD: "UNS", PRMLVL: 1 },
+      ],
+    };
+
+    const result = await services.getHomeApplications(user, ["UNS"]);
+    expect(result.map((r) => r.APPCOD)).toEqual(["FSA"]);
+  });
+
   it("trie le résultat par APPCOD", async () => {
     const user = { PERMISSIONS: [{ APPCOD: "Z", PRMLVL: 1 }, { APPCOD: "A", PRMLVL: 1 }] };
     const result = await services.getHomeApplications(user);

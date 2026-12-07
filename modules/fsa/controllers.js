@@ -6,6 +6,7 @@ import { getLinkTitle } from "./linkTitle.js";
 import { runAssistant } from "../../core/services/ai.agent.js";
 import { fsaAssistant, buildFsaUser } from "./assistant/index.js";
 import { fsaHistory, getHistoryOwner } from "./assistant/history.js";
+import * as aiAccess from "../../core/services/ai.access.js";
 import * as usersmanagerService from "../usersmanager/services.js";
 import * as usersmanagerUtils from "../usersmanager/utils.js";
 import * as dwhbiService from "../dwhbi/services.js";
@@ -2044,29 +2045,24 @@ export async function deleteGestionnaire(req) {
    Assistant IA Unisson (POST /fsa/assistant/chat)
    Boucle générique core/services/ai.agent.js + module FSA
    (modules/fsa/assistant/) : le modèle lit les dossiers via des outils en
-   lecture seule, avec les droits de l'utilisateur du JWT. Réservé aux DEV
-   tant que l'assistant est en test, comme côté front (FsaAssistant.tsx),
-   et aux jetons émis pour l'application FSA (authVerifyMiddleware ne
-   contrôle pas l'application).
+   lecture seule, avec les droits de l'utilisateur du JWT. Réservé aux
+   utilisateurs ayant un droit sur l'application Unisson (UNS) dans
+   users-manager (core/services/ai.access.js), comme côté front
+   (FsaAssistant.tsx), et aux jetons émis pour l'application FSA.
 
    Chaque échange réussi est enregistré dans l'historique
    (modules/fsa/assistant/history.js), sous `conversationId`, pour
    l'utilisateur du JWT.
 ───────────────────────────────────────────── */
-const ASSISTANT_PERMS = ["DEV"];
 const ASSISTANT_APPCODE = "FSA";
 
-function assertAssistantAccess(req) {
-  const permission = String(req?.payload?.permission ?? "").toUpperCase();
-  if (
-    !ASSISTANT_PERMS.includes(permission) ||
-    req?.payload?.application !== ASSISTANT_APPCODE
-  )
-    throw new Error("ACCESS_DENIED_WO_LOGOUT");
+/** GET /fsa/assistant/access — l'application affiche-t-elle l'assistant ? */
+export async function getAssistantAccess(req) {
+  return aiAccess.getAssistantAccessForApp(req, ASSISTANT_APPCODE);
 }
 
 export async function postAssistantChat(req, signal) {
-  assertAssistantAccess(req);
+  const access = await aiAccess.assertAssistantAccess(req, ASSISTANT_APPCODE);
 
   const { conversationId, message, history, instructions, pageContext } =
     v.assistantChatSchema.parse(
@@ -2076,7 +2072,7 @@ export async function postAssistantChat(req, signal) {
 
   const { content, actions } = await runAssistant({
     module: fsaAssistant,
-    user: buildFsaUser(req.payload),
+    user: { ...buildFsaUser(req.payload), assistantAccess: access },
     messages: [...history, { role: "user", content: message }],
     pageContext,
     instructions,
@@ -2120,14 +2116,14 @@ async function getConversationParams(req) {
 }
 
 export async function getAssistantConversations(req) {
-  assertAssistantAccess(req);
+  await aiAccess.assertAssistantAccess(req, ASSISTANT_APPCODE);
   const USRID = getHistoryOwner(req.payload);
   if (!USRID) return [];
   return fsaHistory.listConversations(USRID);
 }
 
 export async function getAssistantConversation(req) {
-  assertAssistantAccess(req);
+  await aiAccess.assertAssistantAccess(req, ASSISTANT_APPCODE);
   const { id } = await getConversationParams(req);
   const USRID = getHistoryOwner(req.payload);
   if (!USRID) throw new Error("AI_CONVERSATION_NOT_FOUND");
@@ -2135,7 +2131,7 @@ export async function getAssistantConversation(req) {
 }
 
 export async function deleteAssistantConversation(req) {
-  assertAssistantAccess(req);
+  await aiAccess.assertAssistantAccess(req, ASSISTANT_APPCODE);
   const { id } = await getConversationParams(req);
   const USRID = getHistoryOwner(req.payload);
   if (!USRID) throw new Error("AI_CONVERSATION_NOT_FOUND");

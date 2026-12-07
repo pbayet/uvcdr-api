@@ -71,6 +71,9 @@ export const upsertGroupSchema = z.object({
   PERMISSIONS: jsonArrayLike,
 });
 
+/** Types d'application (APPLICATIONS.APPTYP). */
+export const APPLICATION_TYPES = ["APP", "SERVICE"];
+
 export const upsertApplicationSchema = z.object({
   APPID: z.coerce.number().int().nullish(),
   APPCOD: z.string().trim().min(1, "APPCOD est obligatoire.").max(20),
@@ -81,6 +84,10 @@ export const upsertApplicationSchema = z.object({
   DOCLNK: z.string().trim().max(500).nullish(),
   IMGLNK: z.string().trim().max(500).nullish(),
   ACTIVE: z.coerce.boolean().optional(),
+  // APP : application ouvrable (portail, « Changer d'application ») ;
+  // SERVICE : droits seulement, jamais listé (ex. Unisson, APPCOD UNS).
+  // Absent : inchangé en modification, APP en création.
+  APPTYP: z.enum(APPLICATION_TYPES, "APPTYP doit valoir APP ou SERVICE.").optional(),
 });
 
 export const servicePositionPatchSchema = z.object({

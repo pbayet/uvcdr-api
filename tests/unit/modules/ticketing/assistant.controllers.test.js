@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// Contrôleurs de l'assistant Ticketing : accès (DEV + application TCK),
+// Contrôleurs de l'assistant Ticketing : accès (droit Unisson + application TCK),
 // validation des entrées, historique pour l'utilisateur du JWT et
 // désactivation pendant une simulation d'utilisateur.
 
@@ -18,6 +18,10 @@ vi.mock("../../../../core/services/ai.history.service.js", () => ({
 vi.mock("../../../../core/services/ai.agent.js", () => ({
   runAssistant: vi.fn(),
 }));
+vi.mock("../../../../modules/usersmanager/services.js", () => ({
+  getUserById: vi.fn(),
+  getUserByEmail: vi.fn(),
+}));
 vi.mock("../../../../modules/ticketing/assistant/index.js", () => ({
   ticketingAssistant: { name: "ticketing", tools: [], buildSystemPrompt: vi.fn() },
   buildTicketingUser: vi.fn((payload) => ({ USRID: payload?.data?.id })),
@@ -30,6 +34,21 @@ const { runAssistant } = await import("../../../../core/services/ai.agent.js");
 const controllers = await import(
   "../../../../modules/ticketing/assistant/controllers.js"
 );
+const usersServices = await import("../../../../modules/usersmanager/services.js");
+const { clearAssistantAccessCache } = await import(
+  "../../../../core/services/ai.access.js"
+);
+
+/** Ligne sp_GetUsers_JSON avec (ou sans) droit sur Unisson (UNS). */
+const userRow = (unissonLevel = { PRMNAM: "DEV", PRMLVL: 1 }) => ({
+  USRID: 12,
+  USRACTV: true,
+  PERMISSIONS: JSON.stringify(
+    unissonLevel
+      ? [{ APPID: 99, APPCOD: "UNS", ACTIVE: true, PERMISSION: JSON.stringify(unissonLevel) }]
+      : [],
+  ),
+});
 
 const CONVID = "3f2b8c1e-9d4a-4e6b-8f1a-2c3d4e5f6a7b";
 
@@ -53,6 +72,9 @@ const chatBody = (overrides = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearAssistantAccessCache();
+  usersServices.getUserById.mockResolvedValue([userRow()]);
+  usersServices.getUserByEmail.mockResolvedValue([userRow()]);
   runAssistant.mockResolvedValue({
     content: "Il est en cours.",
     actions: [{ type: "OPEN_TICKET", TCKCOD: "INF/000123/00001", CLOSED: false }],
@@ -114,8 +136,39 @@ describe("modules/ticketing/assistant/controllers :: postAssistantChat", () => {
     expect(history.saveExchange).not.toHaveBeenCalled();
   });
 
+  it("accès refusé : aucun droit sur Unisson, même DEV de Ticketing", async () => {
+    usersServices.getUserById.mockResolvedValue([userRow(null)]);
+    await expect(
+      controllers.postAssistantChat(buildReq({ body: chatBody() }), undefined),
+    ).rejects.toThrow("ACCESS_DENIED_WO_LOGOUT");
+    expect(runAssistant).not.toHaveBeenCalled();
+  });
+
+  it("accès accordé à un USER de Ticketing qui a un droit sur Unisson", async () => {
+    usersServices.getUserById.mockResolvedValue([userRow({ PRMNAM: "USER", PRMLVL: 4 })]);
+    await controllers.postAssistantChat(
+      buildReq({ payload: { ...devPayload(), permission: "USER" }, body: chatBody() }),
+      new AbortController().signal,
+    );
+    expect(runAssistant).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: expect.objectContaining({ assistantAccess: { PRMNAM: "USER", PRMLVL: 4 } }),
+      }),
+    );
+  });
+
+  it("GET /assistant/access : niveau ou null", async () => {
+    expect(await controllers.getAssistantAccess(buildReq({ method: "GET" }))).toEqual({
+      ACCESS: { PRMNAM: "DEV", PRMLVL: 1 },
+    });
+    expect(
+      await controllers.getAssistantAccess(
+        buildReq({ method: "GET", payload: { ...devPayload(), application: "FSA" } }),
+      ),
+    ).toEqual({ ACCESS: null });
+  });
+
   it.each([
-    ["non DEV", { ...devPayload(), permission: "USER" }],
     ["jeton d'une autre application", { ...devPayload(), application: "FSA" }],
   ])("accès refusé : %s", async (_, payload) => {
     await expect(
