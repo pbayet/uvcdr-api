@@ -1,9 +1,12 @@
 import express from "express";
 import * as authMiddlewares from "../../core/middlewares/auth.middleware.js";
 import * as controllers from "./controllers.js";
-import * as assistantControllers from "./unisson/controllers.js";
+import * as assistantControllers from "./assistant/controllers.js";
 import { scheduleDailyTask } from "../../core/utils/scheduler.utils.js";
-import { createSseReply, wantsEventStream } from "../../core/utils/sse.utils.js";
+import {
+  createSseReply,
+  wantsEventStream,
+} from "../../core/utils/sse.utils.js";
 
 const router = express.Router();
 
