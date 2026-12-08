@@ -47,7 +47,8 @@ const { clearAssistantAccessCache } = await import(
 
 const tool = (name) => tools.find((t) => t.name === name);
 
-/** Ligne sp_GetUsers_JSON (champs JSON en chaînes, comme la procédure). */
+/** Ligne sp_GetUsers_JSON (champs JSON en chaînes, NULL quand la liste est vide, comme la procédure). */
+const jsonOrNull = (items) => (items.length ? JSON.stringify(items) : null);
 const row = ({
   USRID,
   FSTNAM,
@@ -76,9 +77,9 @@ const row = ({
   PERMISSIONS: JSON.stringify(
     PERMISSIONS.map((p) => ({ ...p, PERMISSION: JSON.stringify(p.PERMISSION) })),
   ),
-  GROUPS: JSON.stringify(GROUPS),
-  SUBORDINATES: JSON.stringify(SUBORDINATES),
-  MAILCOPIES: "[]",
+  GROUPS: jsonOrNull(GROUPS),
+  SUBORDINATES: jsonOrNull(SUBORDINATES),
+  MAILCOPIES: null,
 });
 
 const UNS = { APPID: 99, APPCOD: "UNS", APPNAM: "Unisson", ACTIVE: true };

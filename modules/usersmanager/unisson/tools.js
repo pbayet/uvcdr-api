@@ -56,6 +56,9 @@ export function compact(obj) {
 
 const truthy = (value) => value === true || value === 1 || value === "1";
 
+/** Tableau, ou [] : formatUsers laisse `false` quand la colonne JSON est vide. */
+const list = (value) => (Array.isArray(value) ? value : []);
+
 /** Chargement mémorisé le temps de la requête (user.cache). */
 function memo(user, key, loader) {
   if (!user.cache.has(key)) {
@@ -116,7 +119,7 @@ function superiorsOf(target, users) {
   return users.filter(
     (u) =>
       truthy(u.USRACTV) &&
-      (u.SUBORDINATES ?? []).some(
+      list(u.SUBORDINATES).some(
         (s) => Number(s.SUBID) === target.USRID && Number(s.SUBLVL) === 1,
       ),
   );
@@ -125,7 +128,7 @@ function superiorsOf(target, users) {
 /** Collaborateurs directs (SUBLVL 1) d'un utilisateur. */
 function directReportsOf(target, users) {
   const ids = new Set(
-    (target.SUBORDINATES ?? [])
+    list(target.SUBORDINATES)
       .filter((s) => Number(s.SUBLVL) === 1)
       .map((s) => Number(s.SUBID)),
   );
@@ -155,7 +158,7 @@ function managerListEntry(u) {
 
 /** Droits effectifs d'un utilisateur, par application. */
 function permissionsOf(u) {
-  return (u.PERMISSIONS ?? [])
+  return list(u.PERMISSIONS)
     .filter((p) => Number(p?.PERMISSION?.PRMLVL) > 0)
     .map((p) =>
       compact({
@@ -421,9 +424,9 @@ const readUser = {
       ...base,
       actif: truthy(target.USRACTV),
       externe: truthy(target.ISEXT) || null,
-      groupes: (target.GROUPS ?? []).map((g) => g.GRPNAM).filter(Boolean),
+      groupes: list(target.GROUPS).map((g) => g.GRPNAM).filter(Boolean),
       droits: permissionsOf(target),
-      recoit_en_copie_les_mails_de: (target.MAILCOPIES ?? [])
+      recoit_en_copie_les_mails_de: list(target.MAILCOPIES)
         .map((m) => m.SRCNAM || m.SRCEMAIL)
         .filter(Boolean),
     });
@@ -458,7 +461,7 @@ const usersOfApplication = {
       .filter((u) => isRealUser(u) && truthy(u.USRACTV))
       .map((u) => ({
         u,
-        p: (u.PERMISSIONS ?? []).find(
+        p: list(u.PERMISSIONS).find(
           (p) => Number(p.APPID) === Number(app.APPID) && Number(p?.PERMISSION?.PRMLVL) > 0,
         ),
       }))
@@ -514,7 +517,7 @@ const readService = {
           .map((s) => ({
             nom: s.SRVNAM,
             code: s.SRVCOD,
-            postes: (s.POSITIONS ?? []).filter((p) => p.POSID != null).length,
+            postes: list(s.POSITIONS).filter((p) => p.POSID != null).length,
             agents: membersOf(s).length,
           }))
           .sort((a, b) => String(a.nom).localeCompare(String(b.nom), "fr")),
@@ -525,7 +528,7 @@ const readService = {
     if (found.erreur) return found.erreur;
     const srv = found.item;
     const members = membersOf(srv);
-    const positions = (srv.POSITIONS ?? []).filter((p) => p.POSID != null);
+    const positions = list(srv.POSITIONS).filter((p) => p.POSID != null);
 
     return compact({
       nom: srv.SRVNAM,
@@ -536,7 +539,7 @@ const readService = {
           poste: p.POSNAM,
           code: p.POSCOD,
           personnes: members
-            .filter((u) => (u.SERVICE?.POSITIONS ?? []).some((up) => Number(up.POSID) === Number(p.POSID)))
+            .filter((u) => list(u.SERVICE?.POSITIONS).some((up) => Number(up.POSID) === Number(p.POSID)))
             .map(fullName),
         }),
       ),
@@ -566,7 +569,7 @@ const readGroup = {
         (u) =>
           isRealUser(u) &&
           truthy(u.USRACTV) &&
-          (u.GROUPS ?? []).some((ug) => Number(ug.GRPID) === Number(g.GRPID)),
+          list(u.GROUPS).some((ug) => Number(ug.GRPID) === Number(g.GRPID)),
       );
 
     if (!groupe) {
@@ -596,7 +599,7 @@ const readGroup = {
       description: g.GRPDES,
       actif: g.ACTIVE,
       groupe_de_base: g.GRPBAS || null,
-      droits: (g.PERMISSIONS ?? [])
+      droits: list(g.PERMISSIONS)
         .filter((a) => a.PERMISSION)
         .map((a) => ({ application: a.APPNAM, niveau: a.PERMISSION.PRMNAM })),
       total_membres: members.length,
@@ -647,7 +650,7 @@ const readApplication = {
     const byLevel = new Map();
     for (const u of users) {
       if (!isRealUser(u) || !truthy(u.USRACTV)) continue;
-      const p = (u.PERMISSIONS ?? []).find(
+      const p = list(u.PERMISSIONS).find(
         (x) => Number(x.APPID) === Number(app.APPID) && Number(x?.PERMISSION?.PRMLVL) > 0,
       );
       if (!p) continue;
@@ -670,7 +673,7 @@ const readApplication = {
       groupes_donnant_acces: groups
         .map((g) => ({
           g,
-          p: (g.PERMISSIONS ?? []).find((a) => Number(a.APPID) === Number(app.APPID) && a.PERMISSION),
+          p: list(g.PERMISSIONS).find((a) => Number(a.APPID) === Number(app.APPID) && a.PERMISSION),
         }))
         .filter(({ p }) => p)
         .map(({ g, p }) => ({ groupe: g.GRPNAM, niveau: p.PERMISSION.PRMNAM })),
