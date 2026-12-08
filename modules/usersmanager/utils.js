@@ -201,6 +201,19 @@ export function formatAppVersions(rows, groupBy = "APPCOD") {
 export const MANAGER_APPCOD = "USRMAN";
 
 /**
+ * Gestionnaire de users-manager (CAN_MODIFY côté front) : niveau 1, ou
+ * permission listée dans MODIFY_PERMS (ex. DEV, SUPERADMIN, ADMIN).
+ */
+export function isManager(payload) {
+  const managers = (process.env.MODIFY_PERMS || "")
+    .split(",")
+    .map((p) => p.trim().toUpperCase())
+    .filter(Boolean);
+  const permission = String(payload?.permission || "").toUpperCase();
+  return payload?.permissionLevel === 1 || managers.includes(permission);
+}
+
+/**
  * Lecteur des modes opératoires, déduit du token :
  * - token users-manager (gestion) : tout ;
  * - token de l'application APPCOD : statut du token (permissionLevel, y

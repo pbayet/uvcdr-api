@@ -248,13 +248,7 @@ export async function getGeneralActivity(req) {
  * aux gestionnaires (PRMNAM ∈ MODIFY_PERMS), comme la page Statistiques.
  */
 function assertManager(req) {
-  const managers = (process.env.MODIFY_PERMS || "")
-    .split(",")
-    .map((p) => p.trim().toUpperCase())
-    .filter(Boolean);
-  const permission = String(req?.payload?.permission || "").toUpperCase();
-
-  if (req?.payload?.permissionLevel !== 1 && !managers.includes(permission)) {
+  if (!utils.isManager(req?.payload)) {
     throw new Error("ACCESS_DENIED_WO_LOGOUT");
   }
 }

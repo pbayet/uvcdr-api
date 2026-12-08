@@ -1,8 +1,15 @@
 import express from "express";
 import * as authMiddlewares from "../../core/middlewares/auth.middleware.js";
 import * as controllers from "./controllers.js";
+import * as assistantControllers from "./unisson/controllers.js";
+import { scheduleDailyTask } from "../../core/utils/scheduler.utils.js";
+import { createSseReply, wantsEventStream } from "../../core/utils/sse.utils.js";
 
 const router = express.Router();
+
+// Purge quotidienne de l'historique de l'assistant IA de users-manager
+// (conversations sans échange depuis AI_HISTORY_RETENTION_DAYS jours).
+scheduleDailyTask(assistantControllers.purgeAssistantHistory, 4, 0);
 
 router.get("/me", authMiddlewares.authVerifyMiddleware, (req, res) => {
   res.json(controllers.getMe(req));
@@ -202,6 +209,90 @@ router.get(
   async (req, res, next) => {
     try {
       res.json(await controllers.getUserAssistantConversation(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/* ─────────────────────────────────────────────
+   Assistant IA Unisson de users-manager (LECTURE SEULE) — relais vers
+   l'IA interne (cf. core/services/ai.service.js et ./unisson/). Si le
+   client abandonne (bouton « Stop », chat fermé), on annule aussi l'appel
+   au modèle. Avec `Accept: text/event-stream`, la réponse est transmise au
+   fur et à mesure (cf. core/utils/sse.utils.js) ; sinon en JSON à la fin.
+───────────────────────────────────────────── */
+router.post(
+  "/assistant/chat",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    const controller = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    const sse = wantsEventStream(req) ? createSseReply(req, res) : null;
+    try {
+      const reply = await assistantControllers.postAssistantChat(
+        req,
+        controller.signal,
+        sse ? (event) => sse.send(event.type, event) : undefined,
+      );
+      if (sse) sse.end(reply);
+      else res.json(reply);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      if (sse) sse.fail(err, next);
+      else next(err);
+    }
+  },
+);
+
+/* Droit d'accès de l'utilisateur (application Unisson) :
+   { ACCESS: { PRMNAM, PRMLVL } | null }. */
+router.get(
+  "/assistant/access",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await assistantControllers.getAssistantAccess(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+/* Historique des conversations de l'utilisateur connecté (adaptateur
+   `history` d'AiChat, cf. UsersManagerAssistant.tsx côté front). */
+router.get(
+  "/assistant/conversations",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await assistantControllers.getAssistantConversations(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
+  "/assistant/conversations/:id",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await assistantControllers.getAssistantConversation(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.delete(
+  "/assistant/conversations/:id",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await assistantControllers.deleteAssistantConversation(req));
     } catch (err) {
       next(err);
     }

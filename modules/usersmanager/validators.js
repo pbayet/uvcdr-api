@@ -345,3 +345,75 @@ export const userConversationQuerySchema = z.object({
   USRID: z.coerce.number().int("USRID est obligatoire.").positive(),
   CONVID: z.string().trim().uuid("CONVID invalide."),
 });
+
+/* ─────────────────────────────────────────────
+   Assistant IA Unisson de users-manager (POST /usersmanager/assistant/chat)
+   Même contrat que les assistants FSA et Ticketing : message, conversation
+   précédente, identifiant de conversation (UUID généré par le chat, clé de
+   l'historique) et consignes de format (@uvcdr/unisson). Seule la fiche
+   ouverte (type + identifiant) est acceptée comme contexte de page : elle
+   est rechargée côté serveur avec les droits de l'utilisateur.
+───────────────────────────────────────────── */
+export const ASSISTANT_MESSAGE_MAX = 8000;
+export const ASSISTANT_HISTORY_MAX = 40;
+export const ASSISTANT_INSTRUCTIONS_MAX = 4000;
+
+/** Identifiant d'une conversation (UUID, cf. crypto.randomUUID du chat). */
+export const assistantConversationIdSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    "Identifiant de conversation invalide (UUID attendu).",
+  )
+  .transform((value) => value.toLowerCase());
+
+/** Fiches que le front peut signaler comme ouvertes (cf. URL de la page). */
+export const ASSISTANT_PAGE_TYPES = [
+  "utilisateur",
+  "service",
+  "groupe",
+  "application",
+];
+
+export const assistantChatSchema = z.object({
+  conversationId: assistantConversationIdSchema,
+  message: z
+    .string()
+    .trim()
+    .min(1, "Le message est vide.")
+    .max(
+      ASSISTANT_MESSAGE_MAX,
+      `Le message dépasse ${ASSISTANT_MESSAGE_MAX} caractères.`,
+    ),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        content: z.string().trim().min(1).max(ASSISTANT_MESSAGE_MAX),
+      }),
+    )
+    .max(ASSISTANT_HISTORY_MAX)
+    .nullish()
+    .transform((value) => value ?? []),
+  instructions: z
+    .string()
+    .trim()
+    .max(ASSISTANT_INSTRUCTIONS_MAX)
+    .nullish()
+    .transform((value) => value || ""),
+  pageContext: z
+    .object({
+      type: z.enum(ASSISTANT_PAGE_TYPES).nullish(),
+      id: z.coerce.number().int().positive().nullish(),
+    })
+    .nullish()
+    .transform((value) =>
+      value?.type && value?.id ? { type: value.type, id: value.id } : {},
+    ),
+});
+
+/** GET / DELETE /usersmanager/assistant/conversations/:id */
+export const assistantConversationParamsSchema = z.object({
+  id: assistantConversationIdSchema,
+});
