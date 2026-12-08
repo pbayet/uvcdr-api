@@ -42,7 +42,10 @@ import { chatCompletion } from "./ai.service.js";
    `addAction({ type, ... })`. Elles sont renvoyées avec la réponse
    (`actions`) et exécutées par le front ; l'outil doit avoir vérifié les
    droits avant de les ajouter. Une seule action par type est gardée (la
-   dernière), pour qu'une réponse n'ouvre pas plusieurs écrans.
+   dernière), pour qu'une réponse n'ouvre pas plusieurs écrans. En
+   streaming, chaque action est aussi transmise dès son ajout
+   ({ type: "action", action }), pour que le front l'exécute sans attendre
+   la fin de la réponse ; la liste finale (`actions`) reste celle qui fait foi.
 
    Garde-fous :
    - au plus MAX_TURNS appels au modèle ; au dernier, les outils ne sont
@@ -79,6 +82,8 @@ import { chatCompletion } from "./ai.service.js";
    la réponse et relance), { type: "reset" } demande de l'effacer. La
    réponse renvoyée à la fin reste la seule qui fait foi : elle remplace
    ce qui a été affiché (garde-fou, texte fourni par un outil…).
+   Les actions d'interface sont aussi transmises en cours de route
+   ({ type: "action", action }, cf. « Actions d'interface »).
 ═══════════════════════════════════════════════════════════════ */
 
 const MAX_TURNS = 5;
@@ -254,7 +259,7 @@ async function executeToolCall(
  *   (ex. AI_CHAT_RESPONSE_FORMAT de @uvcdr/unisson), ajoutées au message
  *   system APRÈS le prompt du module.
  * @param {AbortSignal} [options.signal] Annulation (client déconnecté).
- * @param {(event: { type: "delta", text: string } | { type: "reset" }) => void} [options.onEvent]
+ * @param {(event: { type: "delta", text: string } | { type: "reset" } | { type: "action", action: object }) => void} [options.onEvent]
  *   Streaming de la réponse (cf. en-tête).
  * @returns {Promise<{ content: string, actions: object[], rejected: object[] }>}
  *   Texte de la réponse, actions d'interface demandées par les outils et
@@ -305,7 +310,9 @@ export async function runAssistant({
   // Actions d'interface, une par type (cf. en-tête)
   const actions = new Map();
   const addAction = (action) => {
-    if (action?.type) actions.set(action.type, action);
+    if (!action?.type) return;
+    actions.set(action.type, action);
+    onEvent?.({ type: "action", action });
   };
   // Réponses du modèle écartées par le garde-fou (enregistrées avec
   // l'échange, cf. ai.history.service.js) : { action, content, detail }.

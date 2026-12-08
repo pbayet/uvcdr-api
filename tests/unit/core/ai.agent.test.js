@@ -524,6 +524,28 @@ describe("core/services/ai.agent :: streaming (onEvent)", () => {
     expect(events.map((e) => e.type)).toEqual(["delta"]);
   });
 
+  it("transmet l'action d'interface dès son ajout, avant le texte final", async () => {
+    const run = vi.fn(async ({ texte }, { addAction }) => {
+      addAction({ type: "OPEN", id: texte });
+      return { texte };
+    });
+    chatCompletion
+      .mockResolvedValueOnce(toolCall("echo", { texte: "a" }))
+      .mockImplementationOnce(streamed(["Ouvert"], { role: "assistant", content: "Ouvert" }));
+    const events = [];
+    const { actions } = await runAssistant({
+      module: makeModule(run),
+      user: {},
+      messages,
+      onEvent: (event) => events.push(event),
+    });
+    expect(events).toEqual([
+      { type: "action", action: { type: "OPEN", id: "a" } },
+      { type: "delta", text: "Ouvert" },
+    ]);
+    expect(actions).toEqual([{ type: "OPEN", id: "a" }]);
+  });
+
   it("efface la réponse écartée par le garde-fou avant la relance", async () => {
     const module = makeModule();
     module.reviewReply = vi.fn(({ content }) =>
