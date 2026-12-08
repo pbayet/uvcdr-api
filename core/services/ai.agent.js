@@ -82,12 +82,26 @@ import { chatCompletion } from "./ai.service.js";
    la réponse et relance), { type: "reset" } demande de l'effacer. La
    réponse renvoyée à la fin reste la seule qui fait foi : elle remplace
    ce qui a été affiché (garde-fou, texte fourni par un outil…).
+   Texte écrit avant un appel d'outil (ex. « J'ouvre la fiche de
+   Bruno ») : { type: "status", text } le renvoie au front pour qu'il
+   l'affiche comme une action en cours (bulle distincte d'une réponse)
+   pendant l'exécution de l'outil.
+   Pour que cette annonce ne s'affiche pas d'abord comme une réponse
+   (« flash »), le début du texte est retenu quand le modèle peut appeler
+   un outil : il n'est transmis qu'une fois sûr d'être une réponse, au
+   premier saut de ligne ou passé STREAM_HOLD_CHARS caractères (une
+   annonce tient en une phrase courte). Un appel d'outil arrivé avant
+   donne alors juste le { type: "status" }, sans delta ni reset ; une
+   réponse courte arrive d'un bloc avec la réponse finale.
    Les actions d'interface sont aussi transmises en cours de route
    ({ type: "action", action }, cf. « Actions d'interface »).
 ═══════════════════════════════════════════════════════════════ */
 
 const MAX_TURNS = 5;
 const MAX_TOOL_RESULT_CHARS = 8000;
+/** Texte retenu au début d'un tour où le modèle peut appeler un outil
+ *  (cf. en-tête, streaming). */
+const STREAM_HOLD_CHARS = 160;
 /**
  * Taille max (caractères) de l'historique envoyé au modèle, dernier message
  * compris : ~5000 tokens, à côté du prompt système, des outils et de leurs
@@ -259,7 +273,7 @@ async function executeToolCall(
  *   (ex. AI_CHAT_RESPONSE_FORMAT de @uvcdr/unisson), ajoutées au message
  *   system APRÈS le prompt du module.
  * @param {AbortSignal} [options.signal] Annulation (client déconnecté).
- * @param {(event: { type: "delta", text: string } | { type: "reset" } | { type: "action", action: object }) => void} [options.onEvent]
+ * @param {(event: { type: "delta", text: string } | { type: "reset" } | { type: "status", text: string } | { type: "action", action: object }) => void} [options.onEvent]
  *   Streaming de la réponse (cf. en-tête).
  * @returns {Promise<{ content: string, actions: object[], rejected: object[] }>}
  *   Texte de la réponse, actions d'interface demandées par les outils et
@@ -280,8 +294,19 @@ export async function runAssistant({
   // Texte du tour en cours déjà transmis au client (streaming) : à effacer
   // s'il n'est pas la réponse (cf. en-tête).
   let streamed = false;
+  // Début du texte retenu tant qu'il peut n'être que l'annonce d'un appel
+  // d'outil (cf. en-tête) ; `holding` est réglé à chaque tour.
+  let holding = false;
+  let held = "";
   const onDelta = onEvent
     ? (text) => {
+        if (holding) {
+          held += text;
+          if (!/\S[^\S\n]*\n/.test(held) && held.length < STREAM_HOLD_CHARS) return;
+          holding = false;
+          text = held;
+          held = "";
+        }
         streamed = true;
         onEvent({ type: "delta", text });
       }
@@ -382,12 +407,15 @@ export async function runAssistant({
     signal?.throwIfAborted();
 
     const isLastTurn = turn === MAX_TURNS;
+    holding = !isLastTurn && toolDefinitions.length > 0;
+    held = "";
     const reply = await chatCompletion({
       messages: conversation,
       tools: isLastTurn ? undefined : toolDefinitions,
       signal,
       onDelta,
     });
+    holding = false;
 
     if (!reply.tool_calls?.length || isLastTurn) {
       if (reply.content && module.reviewReply) {
@@ -466,8 +494,11 @@ export async function runAssistant({
 
     // Certains serveurs omettent l'id : on en fournit un pour relier
     // chaque résultat à son appel.
-    // Texte écrit avant l'appel d'outil : ce n'est pas la réponse.
+    // Texte écrit avant l'appel d'outil : ce n'est pas la réponse, mais
+    // l'annonce de l'action en cours (cf. en-tête).
+    const announced = onEvent ? (reply.content?.trim() ?? "") : "";
     discardStreamed();
+    if (announced) onEvent({ type: "status", text: announced });
     const toolCalls = reply.tool_calls.map((call, index) => ({
       ...call,
       id: call.id || `call_${turn}_${index}`,

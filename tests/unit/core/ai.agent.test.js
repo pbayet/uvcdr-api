@@ -470,7 +470,44 @@ describe("core/services/ai.agent :: streaming (onEvent)", () => {
     return reply;
   };
 
-  it("transmet le texte au fur et à mesure", async () => {
+  /** Réponse assez longue pour ne plus être retenue (cf. STREAM_HOLD_CHARS). */
+  const LONG = "x".repeat(200);
+
+  it("transmet le texte au fur et à mesure, une fois sûr d'être une réponse", async () => {
+    chatCompletion.mockImplementationOnce(
+      streamed(["Sal", "ut", LONG, " !"], { role: "assistant", content: `Salut${LONG} !` }),
+    );
+    const events = [];
+    const { content } = await runAssistant({
+      module: makeModule(),
+      user: {},
+      messages,
+      onEvent: (event) => events.push(event),
+    });
+    expect(content).toBe(`Salut${LONG} !`);
+    expect(events).toEqual([
+      { type: "delta", text: `Salut${LONG}` },
+      { type: "delta", text: " !" },
+    ]);
+  });
+
+  it("libère le texte retenu au premier saut de ligne", async () => {
+    chatCompletion.mockImplementationOnce(
+      streamed(["\nVoici", " :", "\n- a"], { role: "assistant", content: "\nVoici :\n- a" }),
+    );
+    const events = [];
+    await runAssistant({
+      module: makeModule(),
+      user: {},
+      messages,
+      onEvent: (event) => events.push(event),
+    });
+    expect(events).toEqual([
+      { type: "delta", text: "\nVoici :\n- a" },
+    ]);
+  });
+
+  it("réponse courte : rien de transmis avant la réponse finale", async () => {
     chatCompletion.mockImplementationOnce(
       streamed(["Sal", "ut"], { role: "assistant", content: "Salut" }),
     );
@@ -482,10 +519,7 @@ describe("core/services/ai.agent :: streaming (onEvent)", () => {
       onEvent: (event) => events.push(event),
     });
     expect(content).toBe("Salut");
-    expect(events).toEqual([
-      { type: "delta", text: "Sal" },
-      { type: "delta", text: "ut" },
-    ]);
+    expect(events).toEqual([]);
   });
 
   it("sans onEvent, le modèle n'est pas appelé en flux", async () => {
@@ -494,10 +528,29 @@ describe("core/services/ai.agent :: streaming (onEvent)", () => {
     expect(chatCompletion.mock.calls[0][0].onDelta).toBeUndefined();
   });
 
-  it("efface le texte écrit avant un appel d'outil", async () => {
+  it("annonce d'un appel d'outil : status seul, sans flash de réponse", async () => {
     chatCompletion
       .mockImplementationOnce(
-        streamed(["Je cherche"], { ...toolCall("echo", { texte: "a" }), content: "Je cherche" }),
+        streamed(["Je ", "cherche"], { ...toolCall("echo", { texte: "a" }), content: "Je cherche" }),
+      )
+      .mockImplementationOnce(streamed([LONG], { role: "assistant", content: LONG }));
+    const events = [];
+    await runAssistant({
+      module: makeModule(),
+      user: {},
+      messages,
+      onEvent: (event) => events.push(event),
+    });
+    expect(events).toEqual([
+      { type: "status", text: "Je cherche" },
+      { type: "delta", text: LONG },
+    ]);
+  });
+
+  it("long texte déjà transmis avant un appel d'outil : effacé puis status", async () => {
+    chatCompletion
+      .mockImplementationOnce(
+        streamed([LONG], { ...toolCall("echo", { texte: "a" }), content: LONG }),
       )
       .mockImplementationOnce(streamed(["Trouvé"], { role: "assistant", content: "Trouvé" }));
     const events = [];
@@ -507,13 +560,17 @@ describe("core/services/ai.agent :: streaming (onEvent)", () => {
       messages,
       onEvent: (event) => events.push(event),
     });
-    expect(events.map((e) => e.type)).toEqual(["delta", "reset", "delta"]);
+    expect(events).toEqual([
+      { type: "delta", text: LONG },
+      { type: "reset" },
+      { type: "status", text: LONG },
+    ]);
   });
 
-  it("pas d'effacement quand rien n'a été écrit avant l'appel d'outil", async () => {
+  it("pas d'effacement ni de status quand rien n'a été écrit avant l'appel d'outil", async () => {
     chatCompletion
       .mockResolvedValueOnce(toolCall("echo", { texte: "a" }))
-      .mockImplementationOnce(streamed(["Ok"], { role: "assistant", content: "Ok" }));
+      .mockImplementationOnce(streamed([LONG], { role: "assistant", content: LONG }));
     const events = [];
     await runAssistant({
       module: makeModule(),
@@ -531,7 +588,7 @@ describe("core/services/ai.agent :: streaming (onEvent)", () => {
     });
     chatCompletion
       .mockResolvedValueOnce(toolCall("echo", { texte: "a" }))
-      .mockImplementationOnce(streamed(["Ouvert"], { role: "assistant", content: "Ouvert" }));
+      .mockImplementationOnce(streamed([LONG], { role: "assistant", content: LONG }));
     const events = [];
     const { actions } = await runAssistant({
       module: makeModule(run),
@@ -541,12 +598,32 @@ describe("core/services/ai.agent :: streaming (onEvent)", () => {
     });
     expect(events).toEqual([
       { type: "action", action: { type: "OPEN", id: "a" } },
-      { type: "delta", text: "Ouvert" },
+      { type: "delta", text: LONG },
     ]);
     expect(actions).toEqual([{ type: "OPEN", id: "a" }]);
   });
 
   it("efface la réponse écartée par le garde-fou avant la relance", async () => {
+    const module = makeModule();
+    const rejectedText = `Fait !${LONG}`;
+    module.reviewReply = vi.fn(({ content }) =>
+      content === rejectedText ? { retry: "Appelle echo." } : null,
+    );
+    chatCompletion
+      .mockImplementationOnce(streamed([rejectedText], { role: "assistant", content: rejectedText }))
+      .mockImplementationOnce(streamed([LONG], { role: "assistant", content: LONG }));
+    const events = [];
+    const { content } = await runAssistant({
+      module,
+      user: {},
+      messages,
+      onEvent: (event) => events.push(event),
+    });
+    expect(content).toBe(LONG);
+    expect(events.map((e) => e.type)).toEqual(["delta", "reset", "delta"]);
+  });
+
+  it("réponse courte écartée par le garde-fou : rien à effacer", async () => {
     const module = makeModule();
     module.reviewReply = vi.fn(({ content }) =>
       content === "Fait !" ? { retry: "Appelle echo." } : null,
@@ -562,6 +639,6 @@ describe("core/services/ai.agent :: streaming (onEvent)", () => {
       onEvent: (event) => events.push(event),
     });
     expect(content).toBe("Bon");
-    expect(events.map((e) => e.type)).toEqual(["delta", "reset", "delta"]);
+    expect(events).toEqual([]);
   });
 });
