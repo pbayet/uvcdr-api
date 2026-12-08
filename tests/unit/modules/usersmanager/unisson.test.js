@@ -32,13 +32,13 @@ vi.mock("../../../../modules/usersmanager/services.js", () => ({
 const services = await import("../../../../modules/usersmanager/services.js");
 const { runAssistant } = await import("../../../../core/services/ai.agent.js");
 const { tools, resolveUser, describePage } = await import(
-  "../../../../modules/usersmanager/unisson/tools.js"
+  "../../../../modules/usersmanager/assistant/tools.js"
 );
 const { buildUsersManagerUser, usersManagerAssistant } = await import(
-  "../../../../modules/usersmanager/unisson/index.js"
+  "../../../../modules/usersmanager/assistant/index.js"
 );
 const controllers = await import(
-  "../../../../modules/usersmanager/unisson/controllers.js"
+  "../../../../modules/usersmanager/assistant/controllers.js"
 );
 const v = await import("../../../../modules/usersmanager/validators.js");
 const { clearAssistantAccessCache } = await import(
@@ -257,9 +257,11 @@ describe("usersmanager/unisson :: outils en lecture seule", () => {
   });
 
   it("prompt système : rappelle la lecture seule et le rôle", async () => {
-    const prompt = await usersManagerAssistant.buildSystemPrompt({ user: simpleUser(), pageContext: {} });
-    expect(prompt).toContain("LECTURE SEULE");
-    expect(prompt).toContain("n'est pas gestionnaire");
+    expect(usersManagerAssistant.systemPrompt).toContain("LECTURE SEULE");
+    const context = await usersManagerAssistant.buildContext({ user: simpleUser(), pageContext: {} });
+    expect(context).toContain("n'est pas gestionnaire");
+    // Rien de variable dans le prompt fixe (cache du modèle).
+    expect(usersManagerAssistant.systemPrompt).not.toContain("## Contexte");
   });
 });
 

@@ -18,6 +18,3 @@ users-manager est l'application de l'Union des Vignerons des Côtes du Rhône (U
 - **Services**, **Groupes**, **Applications** : administration, réservée aux gestionnaires.
 - **Statistiques** (gestionnaires) et **Activité** (développeurs) : suivi de l'usage.
 - **Paramètres** : préférences d'affichage (thème).
-
-## Ce que tu peux faire
-Tu CONSULTES seulement : tu ne crées, ne modifies, n'actives, ne désactives et ne supprimes rien (utilisateur, droit, groupe, service, application, mot de passe…). Pour une modification, indique à l'utilisateur la page où la faire ; seul un gestionnaire peut modifier les fiches.

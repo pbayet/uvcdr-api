@@ -7,12 +7,13 @@ import { tools, describePage } from "./tools.js";
    Assistant IA Unisson — module users-manager (LECTURE SEULE)
 
    Module consommé par core/services/ai.agent.js (runAssistant) :
-     { name, tools, buildSystemPrompt }
+     { name, tools, systemPrompt, buildContext }
 
    Même organisation que les assistants FSA et Ticketing : une partie FIXE
    du prompt (identité, consignes, connaissances.md), identique d'une
-   requête à l'autre pour profiter du cache du modèle, suivie d'une partie
-   VARIABLE (utilisateur, date, fiche ouverte). La fiche ouverte est
+   requête à l'autre pour profiter du cache du modèle (systemPrompt), et
+   une partie VARIABLE (utilisateur, date, fiche ouverte, cf. buildContext)
+   jointe au message de l'utilisateur. La fiche ouverte est
    TOUJOURS rechargée ici avec les droits de l'utilisateur : seuls son type
    et son identifiant viennent du front.
 
@@ -34,7 +35,7 @@ const FIXED_PROMPT = [
   "- N'invente jamais une personne, un service, un groupe, une application ou un niveau de droit. Si un outil ne trouve rien, dis-le simplement.",
   "- Tu es en LECTURE SEULE : tu consultes les données et tu peux ouvrir une fiche à l'écran (ouvrir_fiche) quand l'utilisateur le demande. Tu ne crées, ne modifies, n'actives, ne désactives, ne supprimes rien et ne changes aucun droit ni mot de passe : pour cela, indique à l'utilisateur la page où le faire. Ne dis jamais qu'une modification a été faite.",
   "- Ne propose jamais ce que tu ne sais pas faire (modifier une fiche, donner un droit, envoyer un email, relancer…).",
-  "- Quand l'utilisateur parle de « cette fiche », « ce service », « cet utilisateur »…, il s'agit de la fiche ouverte indiquée plus bas.",
+  "- Quand l'utilisateur parle de « cette fiche », « ce service », « cet utilisateur »…, il s'agit de la fiche ouverte indiquée dans le contexte joint à son message.",
   "- Si plusieurs personnes ou éléments correspondent, cite-les et demande lequel il veut, au lieu de choisir.",
   "- Les champs `message` des outils sont des consignes pour toi : ne les recopie pas à l'utilisateur.",
   "- Quand tu cites une personne, un groupe ou une application, écris son nom complet tel que l'outil l'a renvoyé.",
@@ -92,7 +93,7 @@ async function describeOpenPage(pageContext, user) {
  * @param {ReturnType<typeof buildUsersManagerUser>} options.user
  * @param {{ type?: string, id?: number }} [options.pageContext]
  */
-export async function buildSystemPrompt({ user, pageContext }) {
+export async function buildContext({ user, pageContext }) {
   const variable = [
     "## Contexte",
     `- Utilisateur : ${user.NAME || "inconnu"}${user.POSITION ? ` (${user.POSITION})` : ""}`,
@@ -111,7 +112,8 @@ export async function buildSystemPrompt({ user, pageContext }) {
 export const usersManagerAssistant = {
   name: "usersmanager",
   tools,
-  buildSystemPrompt,
+  systemPrompt: FIXED_PROMPT,
+  buildContext,
 };
 
 export default usersManagerAssistant;

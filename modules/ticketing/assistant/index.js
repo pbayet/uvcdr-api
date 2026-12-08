@@ -8,12 +8,13 @@ import { reviewTicketingReply, ticketingCallBeforeModel } from "./guard.js";
    Assistant IA Unisson — module Ticketing
 
    Module consommé par core/services/ai.agent.js (runAssistant) :
-     { name, tools, buildSystemPrompt }
+     { name, tools, systemPrompt, buildContext }
 
    Même organisation que l'assistant FSA (modules/fsa/assistant/) : une
    partie FIXE du prompt (identité, consignes, connaissances.md), identique
-   d'une requête à l'autre pour profiter du cache du modèle, suivie d'une
-   partie VARIABLE (utilisateur, date, référentiels, ticket ouvert). Le
+   pour tous pour profiter du cache du modèle (systemPrompt), et une
+   partie VARIABLE (utilisateur, date, référentiels, ticket ouvert, cf.
+   buildContext) jointe au message de l'utilisateur. Le
    ticket ouvert est TOUJOURS rechargé ici avec les droits de
    l'utilisateur : seul son numéro vient du front.
 ═══════════════════════════════════════════════════════════════ */
@@ -31,7 +32,7 @@ const FIXED_PROMPT = [
   "- Pour toute donnée factuelle (ticket, statut, commentaire, personne, service…), utilise les outils : ne réponds jamais de mémoire.",
   "- N'invente jamais un numéro de ticket, un statut ou un commentaire. Si un outil ne trouve rien, dis-le simplement.",
   "- Si l'utilisateur ne donne qu'une partie du numéro, un titre ou un nom, utilise d'abord rechercher_tickets.",
-  "- Quand l'utilisateur parle de « ce ticket », il s'agit du ticket ouvert indiqué plus bas.",
+  "- Quand l'utilisateur parle de « ce ticket », il s'agit du ticket ouvert indiqué dans le contexte joint à son message.",
   "- Tu peux consulter les tickets, en ouvrir un à l'écran (ouvrir_ticket), CRÉER un ticket (creer_ticket), CHANGER LE STATUT d'un ticket (deplacer_ticket), MODIFIER un ticket (modifier_ticket : demandeur, personnes en copie, service principal, services associés, priorité, catégorie et sous-catégories, projets) et GÉRER SES TÂCHES (gerer_taches : ajouter des tâches, les marquer faites). Tu ne modifies rien d'autre (titre, description, assignation, planification, commentaires, pièces jointes, suppression…) : pour cela, indique à l'utilisateur où le faire dans l'application.",
   "- Classification : n'utilise QUE des valeurs existantes (catégories, sous-catégories, priorités, services, projets, personnes). N'invente jamais une catégorie, un projet, un service ou une personne, même plausible. Pour catégoriser, prioriser ou rattacher à un projet, appelle d'abord options_ticket pour connaître les valeurs possibles, puis choisis parmi elles d'après le titre et la description du ticket (lire_ticket). Si aucune valeur ne convient, ou si tu hésites entre plusieurs, demande à l'utilisateur au lieu de choisir.",
   "- Modification : appelle modifier_ticket avec SEULEMENT les champs à changer, sans écrire de récapitulatif toi-même : c'est l'outil qui le prépare (`texte_a_afficher`, à recopier tel quel). Quand l'utilisateur répond « oui », rappelle modifier_ticket avec exactement les mêmes valeurs. Si l'outil refuse (droits, valeur inconnue ou ambiguë), explique-le et cite les possibilités qu'il donne. Ne dis jamais qu'un ticket est modifié tant que l'outil n'a pas répondu `modifie: true`.",
@@ -114,7 +115,7 @@ async function describeOpenTicket(ticketCode, user, statuses, isServiceMember) {
  * @param {ReturnType<typeof buildTicketingUser>} options.user
  * @param {{ ticketCode?: string }} [options.pageContext]
  */
-export async function buildSystemPrompt({ user, pageContext }) {
+export async function buildContext({ user, pageContext }) {
   let lookups = { statuses: [], priorities: [], services: [] };
   try {
     lookups = await loadLookups(user);
@@ -153,7 +154,8 @@ export async function buildSystemPrompt({ user, pageContext }) {
 export const ticketingAssistant = {
   name: "ticketing",
   tools: [...tools, ...editTools],
-  buildSystemPrompt,
+  systemPrompt: FIXED_PROMPT,
+  buildContext,
   // Garde-fou : action annoncée sans l'outil correspondant (cf. guard.js).
   reviewReply: reviewTicketingReply,
   // « oui » à un récapitulatif : l'outil est appelé sans le modèle.

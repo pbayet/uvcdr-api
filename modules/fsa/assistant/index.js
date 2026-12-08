@@ -12,12 +12,13 @@ import {
    Assistant IA Unisson — module FSA (Fiche de Suivi d'Articles)
 
    Module consommé par core/services/ai.agent.js (runAssistant) :
-     { name, tools, buildSystemPrompt }
+     { name, tools, systemPrompt, buildContext }
 
-   Le prompt système commence par une partie FIXE (identité, consignes,
-   connaissances.md), identique d'une requête à l'autre pour profiter du
-   cache du modèle, suivie d'une partie VARIABLE (utilisateur, date, dossier
-   ouvert). Le dossier ouvert est TOUJOURS rechargé ici avec les droits de
+   Le prompt système (systemPrompt) est FIXE (identité, consignes,
+   connaissances.md), identique pour tous pour profiter du cache du
+   modèle ; la partie VARIABLE (utilisateur, date, dossier ouvert, cf.
+   buildContext) est jointe au message de l'utilisateur (cf. « Cache du
+   modèle », core/services/ai.agent.js). Le dossier ouvert est TOUJOURS rechargé ici avec les droits de
    l'utilisateur : seul son numéro vient du front.
 ═══════════════════════════════════════════════════════════════ */
 
@@ -34,7 +35,7 @@ const FIXED_PROMPT = [
   "- Pour toute donnée factuelle (dossier, statut, avis, client, volumes, prix…), utilise les outils : ne réponds jamais de mémoire.",
   "- N'invente jamais un numéro de dossier, un statut, un avis ou un commentaire. Si un outil ne trouve rien, dis-le simplement.",
   "- Si l'utilisateur ne donne qu'une partie du numéro ou un nom, utilise d'abord rechercher_dossiers.",
-  "- Quand l'utilisateur parle de « ce dossier » ou « cette fiche », il s'agit du dossier ouvert indiqué plus bas.",
+  "- Quand l'utilisateur parle de « ce dossier » ou « cette fiche », il s'agit du dossier ouvert indiqué dans le contexte joint à son message.",
   "- Tu peux consulter les dossiers et en ouvrir un à l'écran (outil ouvrir_dossier) quand l'utilisateur te le demande. Tu ne crées, ne modifies, ne valides ni ne supprimes rien : pour cela, indique à l'utilisateur où le faire dans l'application.",
   "- Ne propose jamais ce que tu ne sais pas faire (rappels, suivi, envoi d'email, relance…).",
   "- Chaque fois que tu cites un dossier, écris son numéro complet tel que l'outil l'a renvoyé : c'est ce qui te permet de le retrouver au message suivant. Si un numéro n'apparaît pas dans la conversation, recherche-le avec un outil au lieu de le deviner.",
@@ -117,7 +118,7 @@ async function describeOpenFolder(ficheId, user) {
  * @param {ReturnType<typeof buildFsaUser>} options.user
  * @param {{ ficheId?: string }} [options.pageContext]
  */
-export async function buildSystemPrompt({ user, pageContext }) {
+export async function buildContext({ user, pageContext }) {
   const postes = await user.getPostes().catch(() => []);
   let service = null;
   if (user.NUMGES) {
@@ -147,7 +148,8 @@ export async function buildSystemPrompt({ user, pageContext }) {
 export const fsaAssistant = {
   name: "fsa",
   tools,
-  buildSystemPrompt,
+  systemPrompt: FIXED_PROMPT,
+  buildContext,
 };
 
 export default fsaAssistant;

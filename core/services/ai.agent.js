@@ -9,8 +9,16 @@ import { chatCompletion } from "./ai.service.js";
      {
        name: "fsa",
        tools: [ { name, description, parameters, schema, run, canUse? } ],
-       buildSystemPrompt({ user, pageContext, signal }) => string,
+       systemPrompt: string,
+       buildContext({ user, pageContext, signal }) => string,
      }
+   - systemPrompt : partie FIXE du prompt (identité, consignes,
+     connaissances), identique pour tous les utilisateurs ;
+   - buildContext : partie VARIABLE (utilisateur, date, fiche ouverte),
+     jointe au DERNIER message de l'utilisateur, pas au message system
+     (cf. « Cache du modèle »).
+   Ancienne forme encore acceptée : buildSystemPrompt(...) => string, tout
+   dans le message system (le cache ne sert alors qu'à un même contexte).
    - parameters : JSON Schema envoyé au modèle (format OpenAI) ;
    - schema     : schéma zod qui valide les arguments AVANT exécution ;
    - run(args, { user, signal, addAction, messages }) : lecture des
@@ -95,6 +103,19 @@ import { chatCompletion } from "./ai.service.js";
    réponse courte arrive d'un bloc avec la réponse finale.
    Les actions d'interface sont aussi transmises en cours de route
    ({ type: "action", action }, cf. « Actions d'interface »).
+
+   Cache du modèle : Ollama ne recalcule pas le début du prompt resté
+   identique depuis l'appel précédent (un seul emplacement de cache sur le
+   serveur). Le modèle ministral-3-unis:8b (variante de ministral-3:8b)
+   place les outils juste après le message system, au lieu de les placer
+   avant la dernière question. Le début du prompt, message system fixe puis
+   outils (~2000 tokens), est donc le même pour toutes les questions d'un
+   module. Tout ce qui varie (utilisateur, date, fiche ouverte) va dans le
+   dernier message de l'utilisateur. Mesuré sur le serveur : 2 à 3 s pour
+   choisir un outil au lieu de 9 à 13 s. Ne rien mettre de variable dans
+   systemPrompt (ni dans `instructions`). Un second message system pour le
+   contexte a été essayé : aucun gain mesuré (Open WebUI les fusionne
+   sans doute en un seul).
 ═══════════════════════════════════════════════════════════════ */
 
 const MAX_TURNS = 5;
@@ -145,6 +166,26 @@ export function directReplyText(entries, callCount) {
       : null,
   );
   return texts.every(Boolean) ? texts.join("\n\n") : null;
+}
+
+/**
+ * Joint le contexte variable (cf. « Cache du modèle ») au dernier message
+ * de l'utilisateur, marqué comme venant de l'application.
+ */
+export function withContext(content, context) {
+  if (!context?.trim()) return content;
+  return `[Contexte transmis par l'application, pas écrit par l'utilisateur — ne le cite pas]\n${context.trim()}\n\n[Message de l'utilisateur]\n${content ?? ""}`;
+}
+
+/** Prompt fixe et contexte variable d'un module (cf. en-tête). */
+async function buildPrompt(module, options) {
+  if (module.buildContext || module.systemPrompt != null) {
+    return {
+      system: String(module.systemPrompt ?? ""),
+      context: module.buildContext ? await module.buildContext(options) : "",
+    };
+  }
+  return { system: await module.buildSystemPrompt(options), context: "" };
 }
 
 /** Format OpenAI d'un outil du module. */
@@ -317,7 +358,7 @@ export async function runAssistant({
     onEvent({ type: "reset" });
   };
 
-  const modulePrompt = await module.buildSystemPrompt({
+  const { system: modulePrompt, context } = await buildPrompt(module, {
     user,
     pageContext,
     signal,
@@ -356,10 +397,16 @@ export async function runAssistant({
   let reviewsLeft = MAX_REVIEWS;
   let forcedCallsLeft = 1;
 
-  const conversation = [
-    { role: "system", content: systemPrompt },
-    ...trimHistory(messages).map(({ role, content }) => ({ role, content })),
-  ];
+  const history = trimHistory(messages).map(({ role, content }) => ({
+    role,
+    content,
+  }));
+  // Contexte variable joint à la question en cours (cf. « Cache du modèle »).
+  const lastUser = history.findLastIndex((m) => m.role === "user");
+  if (lastUser >= 0) {
+    history[lastUser].content = withContext(history[lastUser].content, context);
+  }
+  const conversation = [{ role: "system", content: systemPrompt }, ...history];
 
   /**
    * Appel d'outil fait par le serveur (beforeModel, garde-fou) : ajouté à la

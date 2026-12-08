@@ -8,6 +8,7 @@ vi.mock("../../../core/services/ai.service.js", () => ({
 const { chatCompletion } = await import("../../../core/services/ai.service.js");
 const {
   runAssistant,
+  withContext,
   serializeToolResult,
   trimHistory,
   retryMessage,
@@ -54,6 +55,36 @@ const messages = [{ role: "user", content: "Bonjour" }];
 describe("core/services/ai.agent :: runAssistant", () => {
   beforeEach(() => {
     chatCompletion.mockReset();
+  });
+
+  it("prompt fixe en system, contexte joint à la dernière question (cache du modèle)", async () => {
+    chatCompletion.mockResolvedValueOnce({ role: "assistant", content: "Salut" });
+    const { buildSystemPrompt: _legacy, ...base } = makeModule();
+    const CONTEXT = "## Contexte\n- Utilisateur : Alice";
+    const module = {
+      ...base,
+      systemPrompt: "FIXE",
+      buildContext: vi.fn(async () => CONTEXT),
+    };
+    const history = [
+      { role: "user", content: "Avant" },
+      { role: "assistant", content: "Réponse" },
+      { role: "user", content: "Bonjour" },
+    ];
+
+    await runAssistant({ module, user: {}, messages: history, pageContext: { id: 1 } });
+
+    expect(module.buildContext).toHaveBeenCalledWith(
+      expect.objectContaining({ pageContext: { id: 1 } }),
+    );
+    const sent = chatCompletion.mock.calls[0][0].messages;
+    expect(sent[0]).toEqual({ role: "system", content: "FIXE" });
+    expect(sent[1]).toEqual({ role: "user", content: "Avant" });
+    expect(sent[3].content).toBe(withContext("Bonjour", CONTEXT));
+    expect(sent[3].content).toContain("- Utilisateur : Alice");
+    expect(sent[3].content.endsWith("Bonjour")).toBe(true);
+    // Les messages du front ne sont pas modifiés.
+    expect(history[2].content).toBe("Bonjour");
   });
 
   it("renvoie directement la réponse texte du modèle", async () => {
