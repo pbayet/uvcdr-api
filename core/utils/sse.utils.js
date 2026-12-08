@@ -15,8 +15,23 @@ import { errorHandler } from "../middlewares/error.middleware.js";
      event: <type>   data: <JSON>     (ex. delta, reset)
      event: done     data: <réponse finale> (= `data` de la réponse JSON)
      event: error    data: <même corps que errorHandler> ({ success: false, error })
-   Côté IIS/ARR, la réponse n'est transmise au fil de l'eau qu'avec
-   responseBufferLimit=0 (system.webServer/proxy).
+   Côté IIS/ARR, la réponse n'est transmise au fil de l'eau qu'avec ces
+   réglages de system.webServer/proxy, au niveau du serveur
+   (applicationHost.config : la section est refusée dans un web.config) :
+     responseBufferLimit="0"
+     bufferChunkedResponses="false"  (sinon ARR garde toute la réponse
+                                     chunked et l'envoie d'un bloc avec
+                                     un Content-Length)
+     minResponseBuffer="0"
+   appcmd set config -section:system.webServer/proxy
+     /responseBufferLimit:"0" /bufferChunkedResponses:"false"
+     /minResponseBuffer:"0" /commit:apphost
+   Sur la route du flux, couper aussi la compression dynamique
+   (<urlCompression doDynamicCompression="false" />) et éviter les
+   règles sortantes URL Rewrite, qui peuvent elles aussi retenir la
+   réponse.
+   Symptôme d'un tampon : réponse text/event-stream avec un
+   Content-Length, texte affiché d'un seul coup.
 ═══════════════════════════════════════════════════════════════ */
 
 const HEARTBEAT_MS = 15_000;
