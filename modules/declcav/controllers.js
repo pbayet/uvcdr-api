@@ -119,6 +119,7 @@ function getUserIdentity(req) {
  *                                  OLDNUMDOS                   internes + cave
  *   - declcav.folder.updated { NUMDOS }
  *       POST /mrv/ingredients      saisie / signature cave     internes + cave
+ *       PATCH /                    DECLQST / actualisation ERP internes + cave
  *   - declcav.folder.relaunched { NUMDOSS }
  *       POST /relaunch, /relaunch/quest  relance (DERREL / DERRELQST, un
  *                                  seul évènement pour toute la relance
@@ -1220,6 +1221,49 @@ export async function setCavePassword(req) {
 /* -------------------------------------------------------------------------- */
 /*                                    PATCH                                   */
 /* -------------------------------------------------------------------------- */
+
+/**
+ * PATCH / — mise à jour d'un dossier existant (cf. v.declarationPatchSchema) :
+ *   - DECLQST : (dés)activation du questionnaire de traçabilité ;
+ *   - champs MRV : actualisation depuis l'ERP. Les valeurs sont lues par le
+ *     front sur le serveur interne (x3v12) puis transmises ici : ce module
+ *     tourne sur le serveur DMZ, sans accès à X3.
+ * Réservé aux utilisateurs internes (jamais une cave). Renvoie le dossier
+ * à jour (même format que GET /?NUMDOS=).
+ */
+export async function patchDeclaration(req) {
+  if (requestCaveId(req)) throw new Error("ACCESS_DENIED_WO_LOGOUT");
+
+  const { NUMDOS, DECLQST, hasErp, ...erp } = v.declarationPatchSchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
+  );
+  const { CREUSR: UPDUSR } = getUserIdentity(req);
+
+  const current = utils
+    .formatFolders(await services.getFolders(null, NUMDOS))
+    .find((f) => f?.ent?.NUMDOS === NUMDOS);
+  if (!current) throw new Error("DATA_NOT_FOUND");
+
+  if (hasErp) {
+    await services.refreshDeclarationFromErp({ NUMDOS, ...erp, UPDUSR });
+  }
+
+  if (DECLQST !== undefined) {
+    await services.setDeclarationQuest({ NUMDOS, DECLQST, UPDUSR });
+  }
+
+  const updated = utils
+    .formatFolders(await services.getFolders(null, NUMDOS))
+    .find((f) => f?.ent?.NUMDOS === NUMDOS);
+
+  broadcastDeclcav(
+    "declcav.folder.updated",
+    { NUMDOS },
+    { caveId: updated?.cave?.CAVEID ?? current?.cave?.CAVEID },
+  );
+
+  return updated ?? null;
+}
 
 export async function patchIngredient(req) {
   const body = v.ingredientPatchSchema.parse(

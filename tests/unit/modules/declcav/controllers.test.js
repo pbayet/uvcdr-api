@@ -132,6 +132,72 @@ describe("modules/declcav/controllers :: écritures dossiers", () => {
     expect(broadcastToCaves).toHaveBeenCalledWith([42], sentToAll());
   });
 
+  it("patchDeclaration DECLQST seul → setDeclarationQuest, pas de refresh ERP", async () => {
+    utils.formatFolders.mockReturnValue([folder("D/1/0", 7)]);
+
+    const result = await controllers.patchDeclaration(
+      buildReq({ body: { NUMDOS: "D/1/0", DECLQST: true } }),
+    );
+
+    expect(services.setDeclarationQuest).toHaveBeenCalledWith({
+      NUMDOS: "D/1/0",
+      DECLQST: true,
+      UPDUSR: "Dupont Jean",
+    });
+    expect(services.refreshDeclarationFromErp).not.toHaveBeenCalled();
+    expect(result.ent.NUMDOS).toBe("D/1/0");
+    expect(sentToAll()).toEqual({
+      type: "declcav.folder.updated",
+      payload: { NUMDOS: "D/1/0" },
+    });
+    expect(broadcastToCaves).toHaveBeenCalledWith([7], sentToAll());
+  });
+
+  it("patchDeclaration avec données ERP → refreshDeclarationFromErp", async () => {
+    utils.formatFolders.mockReturnValue([folder("D/1/0", 7)]);
+
+    await controllers.patchDeclaration(
+      buildReq({
+        body: { NUMDOS: "D/1/0", DESA2: "VIN RGE", QTEMRV: "120.5", QAL: 3 },
+      }),
+    );
+
+    expect(services.refreshDeclarationFromErp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        NUMDOS: "D/1/0",
+        DESA2: "VIN RGE",
+        QTEMRV: 120.5,
+        QAL: 3,
+        UPDUSR: "Dupont Jean",
+      }),
+    );
+    expect(services.setDeclarationQuest).not.toHaveBeenCalled();
+  });
+
+  it("patchDeclaration : ERP incomplet (sans DESA2) ou requête vide → rejet", async () => {
+    utils.formatFolders.mockReturnValue([folder("D/1/0", 7)]);
+
+    await expect(
+      controllers.patchDeclaration(buildReq({ body: { NUMDOS: "D/1/0", QAL: 3 } })),
+    ).rejects.toThrow();
+    await expect(
+      controllers.patchDeclaration(buildReq({ body: { NUMDOS: "D/1/0" } })),
+    ).rejects.toThrow();
+    expect(services.refreshDeclarationFromErp).not.toHaveBeenCalled();
+  });
+
+  it("patchDeclaration : dossier inconnu → DATA_NOT_FOUND ; cave → refusé", async () => {
+    await expect(
+      controllers.patchDeclaration(buildReq({ body: { NUMDOS: "X", DECLQST: true } })),
+    ).rejects.toThrow("DATA_NOT_FOUND");
+    await expect(
+      controllers.patchDeclaration(
+        buildReq({ payload: CAVE, body: { NUMDOS: "D/1/0", DECLQST: true } }),
+      ),
+    ).rejects.toThrow("ACCESS_DENIED_WO_LOGOUT");
+    expect(services.setDeclarationQuest).not.toHaveBeenCalled();
+  });
+
   it("setMrvIngredients avec DONE → mail « Déclaration validée » aux admins", async () => {
     const { sendTemplatedMail } = await import(
       "../../../../core/services/mail.service.js"

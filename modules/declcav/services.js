@@ -932,7 +932,9 @@ export async function setMrvIngredients({
  * CAVEID (rattachement cave), REMARQ (remarque libre), DATMRC (date de
  * création du dossier, pas la date de commande ERP — cf. setDeclaration),
  * VALID/VALDAT/VALDDATE (cycle de validation) et DECLQST restent inchangés.
- * Utilisé par le bouton "Actualiser depuis l'ERP" (PATCH /).
+ * Utilisé par le bouton "Actualiser depuis l'ERP" (PATCH /). Les valeurs
+ * sont fournies par le front, qui les a lues au préalable sur le serveur
+ * interne (x3v12) : le serveur DMZ n'a pas accès à X3.
  */
 export async function refreshDeclarationFromErp({
   NUMDOS,
@@ -988,6 +990,31 @@ export async function refreshDeclarationFromErp({
       UPDUSR: { type: sql.NVarChar(120), value: UPDUSR ?? null },
     },
   });
+}
+
+/**
+ * (Dés)active le questionnaire de traçabilité d'un dossier (DECLQST).
+ * Renvoie le nombre de lignes modifiées (0 : dossier inconnu).
+ */
+export async function setDeclarationQuest({ NUMDOS, DECLQST, UPDUSR }) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+      UPDATE DECENT
+      SET
+        DECLQST = @DECLQST,
+        UPDUSR  = @UPDUSR,
+        UPDDAT  = SYSUTCDATETIME()
+      WHERE NUMDOS = @NUMDOS
+    `,
+    inputs: {
+      NUMDOS: { type: sql.NVarChar, value: NUMDOS },
+      DECLQST: { type: sql.Bit, value: !!DECLQST },
+      UPDUSR: { type: sql.NVarChar(120), value: UPDUSR ?? null },
+    },
+  });
+
+  return result?.rowsAffected?.[0] ?? 0;
 }
 
 export async function validDeclaration(NUMDOS) {

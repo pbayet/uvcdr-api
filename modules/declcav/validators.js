@@ -118,17 +118,95 @@ export const mrvIngredientsSchema = z.object({
   DONE: z.boolean(),
 });
 
+/** Booléen tolérant aux chaînes ("false"/"0" → false), contrairement à z.coerce.boolean. */
+const looseBoolean = z.preprocess((val) => {
+  if (typeof val === "string") {
+    const s = val.trim().toLowerCase();
+    if (s === "false" || s === "0" || s === "") return false;
+    if (s === "true" || s === "1") return true;
+  }
+  return val;
+}, z.boolean());
+
+/** Champs DECENT issus de la MRV (ERP X3), mêmes contraintes qu'à la création. */
+const ERP_FIELDS = [
+  "REFINTR",
+  "DEBMRV",
+  "FINMRV",
+  "REFVRAC",
+  "DESA1",
+  "DESA2",
+  "APPL",
+  "COUL",
+  "QTEMRV",
+  "TYPO",
+  "SPECTYPO",
+  "QAL",
+];
+
 /**
- * PATCH / — Actualisation d'un dossier depuis l'ERP (X3), déclenchée par
- * le bouton "Actualiser depuis l'ERP" sur la fiche dossier (en cours et
- * archivé). Seul NUMDOS est requis : les données MRV (désignation,
- * appellation, couleur, volume, typologie, qualité, références, dates de
- * campagne) sont relues depuis x3v12/ingredients/mrv à partir du REFMAR déjà
- * enregistré sur le dossier.
+ * PATCH / — deux usages, combinables dans une même requête :
+ *
+ *  1. DECLQST : (dés)active le questionnaire de traçabilité du dossier
+ *     (cf. TraceQuestionnaireCreateModal côté front).
+ *
+ *  2. Actualisation depuis l'ERP (bouton "Actualiser depuis l'ERP") : les
+ *     champs MRV sont fournis DANS LA REQUÊTE. Le serveur DMZ, qui héberge
+ *     les données declcav, n'a pas accès à X3 : c'est le front qui lit
+ *     d'abord la MRV sur le serveur interne (GET x3v12/ingredients/mrv),
+ *     puis envoie ici les valeurs à jour. Dès qu'un champ ERP est présent,
+ *     DESA2 et QTEMRV deviennent obligatoires (comme à la création).
  */
-export const declarationRefreshErpSchema = z.object({
-  NUMDOS: z.string().trim().min(1, "NUMDOS est obligatoire."),
-});
+export const declarationPatchSchema = z
+  .object({
+    NUMDOS: z.string().trim().min(1, "NUMDOS est obligatoire."),
+    DECLQST: looseBoolean.optional(),
+    REFINTR: z.string().trim().max(15).nullish(),
+    DEBMRV: z.coerce.date().nullish(),
+    FINMRV: z.coerce.date().nullish(),
+    REFVRAC: z.string().trim().max(10).nullish(),
+    DESA1: z.string().trim().max(120).nullish(),
+    DESA2: z.string().trim().min(1, "DESA2 est obligatoire.").max(120).optional(),
+    APPL: z.string().trim().max(50).nullish(),
+    COUL: z.string().trim().max(50).nullish(),
+    QTEMRV: z.coerce.number().nonnegative("QTEMRV est obligatoire.").optional(),
+    TYPO: z.string().trim().max(50).nullish(),
+    SPECTYPO: z.string().trim().max(50).nullish(),
+    QAL: z.coerce.number().int().nullish(),
+  })
+  .superRefine((data, ctx) => {
+    const hasErp = ERP_FIELDS.some((k) => data[k] !== undefined);
+
+    if (!hasErp && data.DECLQST === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "Rien à mettre à jour : fournir DECLQST et/ou les données MRV de l'ERP.",
+        path: ["NUMDOS"],
+      });
+    }
+
+    if (hasErp) {
+      if (data.DESA2 === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: "DESA2 est obligatoire.",
+          path: ["DESA2"],
+        });
+      }
+      if (data.QTEMRV === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: "QTEMRV est obligatoire.",
+          path: ["QTEMRV"],
+        });
+      }
+    }
+  })
+  .transform((data) => ({
+    ...data,
+    hasErp: ERP_FIELDS.some((k) => data[k] !== undefined),
+  }));
 
 /* ─────────────────────────────────────────────
    CAVES
