@@ -60,7 +60,8 @@ export async function listUserConversations(USRID, { search, appcode } = {}) {
     `
     SELECT TOP (${LIST_LIMIT})
       c.CONVID, c.APPCOD, c.TITLE, c.PREVIEW, c.CREDAT, c.UPDDAT,
-      (SELECT COUNT(*) FROM dbo.AIMSG m WHERE m.CONVID = c.CONVID) AS MSGCNT
+      (SELECT COUNT(*) FROM dbo.AIMSG m WHERE m.CONVID = c.CONVID) AS MSGCNT,
+      (SELECT COUNT(*) FROM dbo.AIMSG q WHERE q.CONVID = c.CONVID AND q.ROLE = 'user') AS QSTCNT
     FROM dbo.AICONV c
     WHERE ${conditions.join(" AND ")}
     ORDER BY c.UPDDAT DESC`,
@@ -75,15 +76,22 @@ export async function listUserConversations(USRID, { search, appcode } = {}) {
     createdAt: row.CREDAT,
     updatedAt: row.UPDDAT,
     messageCount: Number(row.MSGCNT ?? 0),
+    questionCount: Number(row.QSTCNT ?? 0),
   }));
 }
 
 /**
- * Messages d'une conversation de l'utilisateur, dans l'ordre.
+ * Messages d'une conversation de l'utilisateur, dans l'ordre, avec pour
+ * chaque réponse les interventions du garde-fou (AIGUARD : réponses du
+ * modèle écartées, relances, appels d'outil, repli).
  * Lève AI_CONVERSATION_NOT_FOUND si elle n'existe pas ou appartient à un
  * autre utilisateur.
  */
 export async function getUserConversation(USRID, conversationId) {
+  const inputs = {
+    USRID: { type: sql.Int, value: USRID },
+    CONVID: { type: sql.UniqueIdentifier, value: conversationId },
+  };
   const result = await query(
     `
     SELECT m.MSGID, m.ROLE, m.CONTENT, m.CREDAT
@@ -91,20 +99,46 @@ export async function getUserConversation(USRID, conversationId) {
     INNER JOIN dbo.AICONV c ON c.CONVID = m.CONVID
     WHERE c.CONVID = @CONVID AND c.USRID = @USRID
     ORDER BY m.MSGID`,
-    {
-      USRID: { type: sql.Int, value: USRID },
-      CONVID: { type: sql.UniqueIdentifier, value: conversationId },
-    },
+    inputs,
   );
 
   const rows = result?.recordset ?? [];
   if (!rows.length) throw new Error("AI_CONVERSATION_NOT_FOUND");
+
+  // Garde-fou : facultatif (table absente ou illisible → conversation seule).
+  const guardsByMessage = new Map();
+  try {
+    const guards = await query(
+      `
+      SELECT g.GRDID, g.MSGID, g.ACTION, g.CONTENT, g.DETAIL, g.CREDAT
+      FROM dbo.AIGUARD g
+      INNER JOIN dbo.AIMSG m ON m.MSGID = g.MSGID
+      INNER JOIN dbo.AICONV c ON c.CONVID = m.CONVID
+      WHERE c.CONVID = @CONVID AND c.USRID = @USRID
+      ORDER BY g.MSGID, g.GRDID`,
+      inputs,
+    );
+    for (const g of guards?.recordset ?? []) {
+      const key = String(g.MSGID);
+      if (!guardsByMessage.has(key)) guardsByMessage.set(key, []);
+      guardsByMessage.get(key).push({
+        id: String(g.GRDID),
+        action: g.ACTION,
+        content: g.CONTENT ?? null,
+        detail: g.DETAIL ?? null,
+        createdAt: g.CREDAT,
+      });
+    }
+  } catch {
+    guardsByMessage.clear();
+  }
 
   return rows.map((row) => ({
     id: String(row.MSGID),
     role: row.ROLE,
     content: row.CONTENT,
     createdAt: row.CREDAT,
+    guards: guardsByMessage.get(String(row.MSGID)) ?? [],
   }));
 }
 

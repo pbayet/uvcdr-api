@@ -43,11 +43,13 @@ describe("modules/usersmanager/assistant :: listUserConversations", () => {
           CREDAT: new Date(),
           UPDDAT: new Date(),
           MSGCNT: 4,
+          QSTCNT: 2,
         },
       ],
     });
 
     const res = await assistant.listUserConversations(42);
+    expect(res[0].questionCount).toBe(2);
 
     expect(call().dbConnectionName).toBe("aiassistant");
     expect(call().query).not.toContain("@APPCOD");
@@ -76,16 +78,39 @@ describe("modules/usersmanager/assistant :: getUserConversation", () => {
     );
   });
 
-  it("renvoie les messages dans l'ordre", async () => {
-    runQuery.mockResolvedValue({
-      recordset: [
-        { MSGID: 1, ROLE: "user", CONTENT: "Q", CREDAT: new Date() },
-        { MSGID: 2, ROLE: "assistant", CONTENT: "R", CREDAT: new Date() },
-      ],
-    });
+  it("renvoie les messages dans l'ordre, avec le garde-fou de chaque réponse", async () => {
+    runQuery
+      .mockResolvedValueOnce({
+        recordset: [
+          { MSGID: 1, ROLE: "user", CONTENT: "Q", CREDAT: new Date() },
+          { MSGID: 2, ROLE: "assistant", CONTENT: "R", CREDAT: new Date() },
+        ],
+      })
+      .mockResolvedValueOnce({
+        recordset: [
+          { GRDID: 7, MSGID: 2, ACTION: "retry", CONTENT: "Brouillon", DETAIL: "Relance", CREDAT: new Date() },
+        ],
+      });
     const res = await assistant.getUserConversation(42, CONVID);
     expect(res.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(res[0].guards).toEqual([]);
+    expect(res[1].guards).toMatchObject([
+      { id: "7", action: "retry", content: "Brouillon", detail: "Relance" },
+    ]);
     expect(call().inputs).toMatchObject({ USRID: { value: 42 }, CONVID: { value: CONVID } });
+    expect(call(1).query).toContain("dbo.AIGUARD");
+    expect(call(1).query).toContain("c.USRID = @USRID");
+  });
+
+  it("garde-fou illisible : la conversation reste renvoyée", async () => {
+    runQuery
+      .mockResolvedValueOnce({
+        recordset: [{ MSGID: 1, ROLE: "user", CONTENT: "Q", CREDAT: new Date() }],
+      })
+      .mockRejectedValueOnce(new Error("Invalid object name 'dbo.AIGUARD'."));
+    const res = await assistant.getUserConversation(42, CONVID);
+    expect(res).toHaveLength(1);
+    expect(res[0].guards).toEqual([]);
   });
 });
 
