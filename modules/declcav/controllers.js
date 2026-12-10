@@ -28,12 +28,12 @@ import {
    (core/services/mail-templates/declcav/), même démarche que la migration
    déjà faite pour Ticketing (cf. mail-templates/ticketing/) puis FSA (cf.
    mail-templates/fsa/) :
-     - setDeclaration              → "declcav/creation"             (nouvelle déclaration)
+     - setDeclaration              → "declcav/creation"             (nouvelle déclaration ; + mail Qualité si DECLQST)
      - relaunchDecl                → "declcav/reminder"             (relance déclaration(s), groupée par cave)
      - relaunchQuest                → "declcav/reminder"             (relance questionnaire(s), groupée par cave)
      - setRectification            → "declcav/modification"         (rectification ingrédients/cépages)
-     - setMrvIngredients (DONE)    → "declcav/notification"         (déclaration validée, aux admins DECLCAV_ADMIN_EMAIL)
-     - setMrvIngredients (alerte)  → "declcav/alert"                (ingrédient(s) à surveiller, AVISUV1 = 3)
+     - setMrvIngredients (DONE)    → "declcav/notification"         (déclaration validée, aux admins DECLCAV_ADMIN_EMAIL ; + Qualité si DECLQST)
+     - setMrvIngredients (alerte)  → "declcav/alert"                (ingrédient(s) à surveiller, AVISUV1 = 2 ou 3, à la Qualité)
      - upsertResponses (soumission) → "declcav/notification"         (questionnaire soumis)
      - upsertResponses (VALID)     → "declcav/validation-approved"  (questionnaire validé)
      - upsertResponses (INVALID)   → "declcav/validation-rejected"  (questionnaire refusé)
@@ -79,7 +79,6 @@ import {
 ───────────────────────────────────────────── */
 
 const IS_PROD = process.env.NODE_ENV === "production";
-const DOMAIN = process.env.DOMAIN;
 const ADMIN_DOMAIN = process.env.ADMIN_DOMAIN;
 const DEV_FALLBACK_RECIPIENT = process.env.BASE_RECIPIENT_EMAIL;
 /**
@@ -89,6 +88,34 @@ const DEV_FALLBACK_RECIPIENT = process.env.BASE_RECIPIENT_EMAIL;
  */
 const ADMIN_RECIPIENT =
   process.env.DECLCAV_ADMIN_EMAIL || DEV_FALLBACK_RECIPIENT;
+/**
+ * Service Qualité (adresse ou liste séparée par des virgules), notifié :
+ *   - à la création d'un dossier avec questionnaire de traçabilité ;
+ *   - à la validation d'une déclaration avec questionnaire de traçabilité ;
+ *   - à chaque alerte « Ingrédient(s) à surveiller ».
+ * Repli : DEV_FALLBACK_RECIPIENT (même boîte que les retours d'audit).
+ */
+const QUALITY_RECIPIENT =
+  process.env.DECLCAV_QUALITY_EMAIL || process.env.DEV_FALLBACK_RECIPIENT || "";
+
+/** Fusionne des listes d'adresses (chaînes séparées par des virgules), sans doublon. */
+function joinRecipients(...lists) {
+  const seen = new Set();
+  const out = [];
+  for (const list of lists) {
+    for (const raw of String(list ?? "").split(",")) {
+      const mail = raw.trim();
+      if (mail && !seen.has(mail.toLowerCase())) {
+        seen.add(mail.toLowerCase());
+        out.push(mail);
+      }
+    }
+  }
+  return out.join(",");
+}
+
+/** Vrai si le dossier possède un questionnaire de traçabilité (DECENT.DECLQST). */
+const hasTraceQuest = (folder) => Boolean(folder?.ent?.DECLQST);
 
 function getUserIdentity(req) {
   return {
@@ -180,6 +207,10 @@ function activeCaveMails(folder) {
  * (SMTP non configuré, template introuvable, destinataire manquant en dev...)
  * est loguée mais jamais propagée : un souci d'email ne doit jamais faire
  * échouer une opération métier declcav.
+ *
+ * En production, BASE_RECIPIENT_EMAIL reçoit une copie cachée (BCC) de
+ * chaque envoi, sauf s'il fait déjà partie des destinataires (pas de
+ * doublon) ou si `copyBase` vaut false (mail personnel : mot de passe).
  */
 export async function notifyDeclcavEvent({
   template,
@@ -193,8 +224,24 @@ export async function notifyDeclcavEvent({
   dossiers = [],
   actionUrl = null,
   actionLabel = "Voir la déclaration",
+  copyBase = true,
 }) {
   const to = IS_PROD ? recipient : DEV_FALLBACK_RECIPIENT;
+
+  // Adresses de BASE_RECIPIENT_EMAIL absentes de `to` (casse ignorée).
+  const toSet = new Set(
+    String(to ?? "")
+      .split(",")
+      .map((m) => m.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const bcc =
+    IS_PROD && copyBase && to
+      ? joinRecipients(DEV_FALLBACK_RECIPIENT)
+          .split(",")
+          .filter((m) => m && !toSet.has(m.toLowerCase()))
+          .join(",") || undefined
+      : undefined;
 
   if (!to) {
     logger.warn(
@@ -208,6 +255,7 @@ export async function notifyDeclcavEvent({
       from: "declaration-ingredients@union-vignerons.com",
       template,
       to,
+      bcc,
       subject,
       data: {
         APP_NAME: "Déclaration d'ingredients UVCDR",
@@ -788,6 +836,33 @@ export async function setDeclaration(req) {
     actionUrl: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${folder.ent.NUMDOS}`,
   });
 
+  // Service Qualité : prévenu des nouveaux dossiers soumis à questionnaire
+  // de traçabilité (message dédié, distinct de celui envoyé à la cave).
+  if (hasTraceQuest(folder)) {
+    notifyDeclcavEvent({
+      template: "declcav/creation",
+      subject: `Nouvelle déclaration avec questionnaire de traçabilité`,
+      message:
+        "Une nouvelle déclaration de cave soumise à questionnaire de traçabilité vient d'être créée.",
+      recipient: QUALITY_RECIPIENT,
+      dossierCode: folder.ent.NUMDOS,
+      desdos: folder.ent.DESA2,
+      detailGroups: [
+        {
+          title: "Dossier",
+          items: [
+            { label: "Désignation", value: folder.ent.DESA2 },
+            { label: "Cave", value: folder.cave?.CAVENOM },
+            { label: "Numéro de marché", value: folder.ent.REFMAR },
+            { label: "Volume MRV (HL)", value: folder.ent.QTEMRV },
+          ],
+        },
+      ],
+      actionUrl: `${ADMIN_DOMAIN}/declaration-ingredients/folders/${folder.ent.NUMDOS}`,
+      actionLabel: "Voir le dossier",
+    });
+  }
+
   return folder;
 }
 
@@ -985,7 +1060,10 @@ export async function setMrvIngredients(req) {
       template: "declcav/notification",
       subject: `Déclaration validée`,
       message: "Une déclaration de cave vient d'être validée.",
-      recipient: ADMIN_RECIPIENT,
+      // + service Qualité quand le dossier a un questionnaire de traçabilité.
+      recipient: hasTraceQuest(folder)
+        ? joinRecipients(ADMIN_RECIPIENT, QUALITY_RECIPIENT)
+        : ADMIN_RECIPIENT,
       dossierCode: NUMDOS,
       desdos: folder?.ent?.DESA2,
       // Même regroupement que la variante VALIDATION_DECL de
@@ -1019,7 +1097,8 @@ export async function setMrvIngredients(req) {
       subject: `Ingrédient(s) à surveiller`,
       message:
         "Un ou plusieurs ingrédients déclarés nécessitent une vérification.",
-      recipient: DEV_FALLBACK_RECIPIENT,
+      // Service Qualité ; repli BASE_RECIPIENT_EMAIL s'il n'est pas configuré.
+      recipient: QUALITY_RECIPIENT || DEV_FALLBACK_RECIPIENT,
       dossierCode: NUMDOS,
       desdos: folder?.ent?.DESA2,
       // Même regroupement que la variante ALERT de
@@ -1196,6 +1275,8 @@ export async function setCavePassword(req) {
     subject: "Mot de passe cave réinitialisé",
     message: "Un nouveau mot de passe a été généré pour votre espace cave.",
     recipient: email,
+    // Contient le mot de passe en clair : jamais de copie BASE_RECIPIENT_EMAIL.
+    copyBase: false,
     // Même regroupement que la variante PASSWORD_RESET de
     // getMailTemplateVariants() (cf. testDeclcavMailTemplates) — à tenir à
     // jour ensemble si l'un des deux change.
