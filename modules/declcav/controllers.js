@@ -93,10 +93,10 @@ const ADMIN_RECIPIENT =
  *   - à la création d'un dossier avec questionnaire de traçabilité ;
  *   - à la validation d'une déclaration avec questionnaire de traçabilité ;
  *   - à chaque alerte « Ingrédient(s) à surveiller ».
- * Repli : DEV_FALLBACK_RECIPIENT (même boîte que les retours d'audit).
+ * Repli : BASE_RECIPIENT_EMAIL (DEV_FALLBACK_RECIPIENT).
  */
 const QUALITY_RECIPIENT =
-  process.env.DECLCAV_QUALITY_EMAIL || process.env.DEV_FALLBACK_RECIPIENT || "";
+  process.env.DECLCAV_QUALITY_EMAIL || DEV_FALLBACK_RECIPIENT || "";
 
 /** Fusionne des listes d'adresses (chaînes séparées par des virgules), sans doublon. */
 function joinRecipients(...lists) {
