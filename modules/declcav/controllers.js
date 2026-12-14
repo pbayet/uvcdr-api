@@ -1136,6 +1136,23 @@ export async function upsertCave(req) {
     v.caveUpsertSchema.parse((await requestUtils.getRequestParams(req)).params);
   const { CREUSR } = getUserIdentity(req);
 
+  // Un email ne peut être principal que pour une seule cave. Vérifié AVANT
+  // l'upsert : sinon une nouvelle cave serait créée sans ses emails.
+  const conflicts = await services.getPrincipalMailConflicts(
+    CAVEID,
+    (MAILS ?? []).filter((m) => m.PRIMAIL).map((m) => m.MAIL),
+  );
+  if (conflicts.length > 0) {
+    const details = conflicts
+      .map((c) => `${c.MAILADR} (cave ${c.CAVENOM})`)
+      .join(", ");
+    const err = new Error(
+      `Email déjà défini comme principal pour une autre cave : ${details}.`,
+    );
+    err.status = 409;
+    throw err;
+  }
+
   const pwd = await passwordUtils.generatePassword({ length: 8 });
   const hash = await passwordUtils.hashPassword(pwd);
 

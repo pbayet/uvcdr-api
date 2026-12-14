@@ -272,6 +272,44 @@ export async function upsertCave({
 }
 
 /**
+ * Emails principaux d'AUTRES caves parmi ceux fournis (comparaison insensible
+ * à la casse et aux espaces). Un email ne peut être principal que pour une
+ * seule cave : c'est lui qui sert à l'authentification de la cave et à
+ * l'envoi du mot de passe (cf. getCavesPW / setCavePassword).
+ * @returns {Promise<{ MAILADR: string, CAVENOM: string }[]>}
+ */
+export async function getPrincipalMailConflicts(CAVEID, MAILS) {
+  const mails = [
+    ...new Set(
+      (MAILS ?? [])
+        .map((m) => String(m ?? "").trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  ];
+  if (mails.length === 0) return [];
+
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SELECT DISTINCT LOWER(LTRIM(RTRIM(cm.MAILADR))) AS MAILADR, c.CAVENOM
+    FROM CAVEMAIL AS cm
+    INNER JOIN CAVE AS c ON c.ID = cm.CAVEID
+    WHERE cm.PRIMAIL = 1
+      AND (@CAVEID IS NULL OR cm.CAVEID <> @CAVEID)
+      AND LOWER(LTRIM(RTRIM(cm.MAILADR))) IN (
+          SELECT LOWER(LTRIM(RTRIM(j.value))) FROM OPENJSON(@MAILS) AS j
+      );
+    `,
+    inputs: {
+      CAVEID: { type: sql.Int, value: CAVEID ?? null },
+      MAILS: { type: sql.NVarChar(sql.MAX), value: JSON.stringify(mails) },
+    },
+  });
+
+  return result.recordset ?? [];
+}
+
+/**
  * Remplace intégralement les emails d'une cave (delete + insert).
  * CREUSR est désormais obligatoire et propagé par le contrôleur (identité
  * réelle de l'utilisateur connecté) — en V1.0.0 la fonction attendait déjà
