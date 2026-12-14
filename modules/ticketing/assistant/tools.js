@@ -393,13 +393,18 @@ export function mentionsStatus(text, status) {
   );
 }
 
+/** Réponse qui annule le changement de statut proposé (texte « loose »). */
+const MOVE_REFUSAL =
+  /\b(plutot|annule|annuler|stop|laisse|oublie|attends|finalement|ne (le |la )?(deplace|passe|bouge) pas)\b/;
+
 /**
  * L'utilisateur a-t-il demandé de passer un ticket à ce statut ? Le modèle
  * déplace parfois un ticket de lui-même (ex. « En cours » alors qu'on lui
  * parlait de copie) : on n'accepte que si le DERNIER message de
  * l'utilisateur nomme le statut cible, ou s'il approuve (« oui ») une
- * réponse de l'assistant qui le nommait, ou s'il donne le commentaire de
- * mise en attente que l'assistant vient de lui demander.
+ * réponse de l'assistant qui le nommait, ou s'il répond à la question sur
+ * le commentaire que cette réponse posait (« non », « sans commentaire »,
+ * le commentaire lui-même ; « En attente » en exige un).
  */
 export function userRequestedStatus(messages = [], status) {
   const lastUser = [...messages]
@@ -410,7 +415,13 @@ export function userRequestedStatus(messages = [], status) {
     .reverse()
     .find((m) => m.role === "assistant")?.content;
   if (!mentionsStatus(lastReply, status)) return false;
-  return isAffirmative(lastUser) || status.CODE === WAIT_CODE;
+  if (isAffirmative(lastUser) || status.CODE === WAIT_CODE) return true;
+  const answer = looseText(lastUser).toLowerCase();
+  return (
+    /\bcommentaire\b/i.test(looseText(lastReply)) &&
+    Boolean(answer) &&
+    !MOVE_REFUSAL.test(answer)
+  );
 }
 
 /* ─────────────────────────────────────────────
@@ -1033,7 +1044,9 @@ const deplacerTicket = {
       return {
         deplace: false,
         numero: ticket.TCKCOD,
+        deja_au_statut: true,
         message: `Le ticket est déjà au statut « ${target.NAME} ».`,
+        texte_a_afficher: `Le ticket **${ticket.TCKCOD}** est déjà au statut « ${target.NAME} » : je n'ai rien changé.`,
       };
     }
 
@@ -1081,6 +1094,11 @@ const deplacerTicket = {
       tickets_fusionnes_deplaces_aussi: ticket.MRGID ? true : null,
       message:
         "C'est fait (le Kanban se met à jour automatiquement). Réponds en une phrase courte : le ticket, son ancien et son nouveau statut, sans rien ajouter.",
+      // Affiché tel quel, sans rappeler le modèle (cf. ai.agent.js) : il
+      // reformulait parfois à tort (statut ou ticket erroné).
+      texte_a_afficher: `Le ticket **${ticket.TCKCOD}** est passé ${
+        ticket.STS?.NAME ? `de « ${ticket.STS.NAME} » ` : ""
+      }à « ${updated?.STS?.NAME ?? target.NAME} »${commentaire ? `, avec le commentaire : « ${commentaire} »` : ""}.`,
     });
   },
 };

@@ -343,6 +343,47 @@ describe("assistant ticketing :: deplacer_ticket", () => {
       { role: "user", content: "oui" },
     ]);
     expect(result).toMatchObject({ deplace: true });
+    expect(result.texte_a_afficher).toBe(
+      "Le ticket **INF/000123/00001** est passé de « Nouveau » à « En cours ».",
+    );
+  });
+
+  // Cas réel (TCK/261208/00002) : l'assistant demandait un commentaire, la
+  // réponse « non » ne déplaçait rien et la question revenait en boucle.
+  const commentQuestion = {
+    role: "assistant",
+    content:
+      "Je vais déplacer le ticket INF/000123/00001 du statut Nouveau vers Résolu.\n\nEst-ce que tu veux ajouter un commentaire ? Sinon, réponds simplement « non ».",
+  };
+
+  it("« non » à la question sur le commentaire : déplacement sans commentaire", async () => {
+    services.getTicket.mockResolvedValue([ticketRow({ MYSRV: 1 })]);
+    updateTicketAs.mockResolvedValue({ STS: { NAME: "Résolu" } });
+    const result = await run({ numero: "INF/000123/00001", statut: "Résolu" }, newUser(9), [
+      commentQuestion,
+      { role: "user", content: "non" },
+    ]);
+    expect(result).toMatchObject({ deplace: true });
+  });
+
+  it("« annule » à la question sur le commentaire : refus, aucune écriture", async () => {
+    services.getTicket.mockResolvedValue([ticketRow({ MYSRV: 1 })]);
+    const result = await run({ numero: "INF/000123/00001", statut: "Résolu" }, newUser(9), [
+      commentQuestion,
+      { role: "user", content: "non, annule" },
+    ]);
+    expect(result).toMatchObject({ deplace: false, non_demande: true });
+    expect(updateTicketAs).not.toHaveBeenCalled();
+  });
+
+  it("déjà au statut demandé : texte factuel, aucune écriture", async () => {
+    services.getTicket.mockResolvedValue([ticketRow({ MYSRV: 1 })]);
+    const result = await run({ numero: "INF/000123/00001", statut: "Nouveau" }, newUser(9), [
+      { role: "user", content: "remets-le en nouveau" },
+    ]);
+    expect(result).toMatchObject({ deplace: false, deja_au_statut: true });
+    expect(result.texte_a_afficher).toMatch(/déjà au statut « Nouveau » : je n'ai rien changé/);
+    expect(updateTicketAs).not.toHaveBeenCalled();
   });
 
   it("ticket inaccessible : introuvable", async () => {

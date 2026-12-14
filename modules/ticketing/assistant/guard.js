@@ -46,7 +46,45 @@ const CLAIMS_MOVED =
 
 /** Réponse qui affirme qu'un ticket a été modifié (classification…). */
 const CLAIMS_MODIFIED =
-  /\b(a ete|ont ete|est|sont|bien) (bien )?(modifie|modifies|mis a jour|mise a jour|categorise|classe|reclasse|priorise|rattache|associe|associes|ajoute|ajoutes|ajoutee|ajoutees|retire|retires|retiree|retirees|transfere|reaffecte)\b|\bj ai (bien )?(modifie|mis a jour|categorise|classe|ajoute|retire|rattache|associe|change)\b|\bmodification(s)? (est |sont )?(effectuee|faite|enregistree|appliquee)s?\b/;
+  /\b(?:(?:a|ont) (?:bien )?ete|est|sont|bien) (?:bien )?(modifie|modifies|mis a jour|mise a jour|categorise|classe|reclasse|priorise|rattache|associe|associes|ajoute|ajoutes|ajoutee|ajoutees|retire|retires|retiree|retirees|transfere|reaffecte)\b|\bj ai (bien )?(modifie|mis a jour|categorise|classe|ajoute|retire|rattache|associe|change)\b|\bmodification(s)? (est |sont )?(effectuee|faite|enregistree|appliquee)s?\b/;
+
+/**
+ * Réponse qui décrit l'état d'un champ comme s'il venait de changer
+ * (« le statut du ticket … est maintenant Basse », « est bien en priorité
+ * Basse ») : vrai seulement si un outil l'a modifié ou lu pendant la requête.
+ */
+const CLAIMS_STATE =
+  /\b(priorite|categorie|sous categorie|statut)\b(?: \S+){0,8} est (maintenant|desormais)\b|\best (?:(?:maintenant|desormais|bien) )+(?:en |dans (?:la )?)?(priorite|categorie|sous categorie)\b|\best (maintenant|desormais) (en )?(priorite )?(basse|moyenne|haute|critique)\b/;
+
+/** Outils de lecture : une réponse qui décrit un ticket après eux est fondée. */
+const READ_TOOLS = ["lire_ticket", "rechercher_tickets", "ouvrir_ticket", "options_ticket"];
+
+/**
+ * Proposition de modification écrite par le modèle (« Je vais modifier la
+ * priorité du ticket … à Basse », « Voici ce que je vais modifier pour le
+ * ticket … », « Je vais appliquer la sous-catégorie … »). Texte « loose ».
+ */
+const MODIFY_PROPOSAL =
+  /\bje vais (modifier|appliquer|attribuer|changer|definir|mettre a jour)\b|\bje fais (cette|ces) modifications?\b/;
+
+/** Proposition de changement de statut écrite par le modèle (texte « loose »). */
+const MOVE_PROPOSAL = /\bje vais (deplacer|passer|basculer|remettre) (le|ce) ticket\b/;
+
+/**
+ * Action annoncée pour plus tard, sans question à l'utilisateur (« Un
+ * instant. », « Je m'en occupe », « Je vais vérifier… ») : rien ne se passe
+ * ensuite, l'utilisateur attend pour rien. Texte « loose ».
+ */
+const PROMISES_ACTION =
+  /\b(un instant|je m en occupe|je procede|je reviens vers toi|je vais (d abord )?(verifier|chercher|regarder|rechercher|consulter|creer|modifier|appliquer|deplacer|ajouter|lancer))\b/;
+
+/** Réponse courte qui refuse le commentaire proposé (« non », « sans commentaire »). */
+const NO_COMMENT =
+  /^(non|nan|sans|snas|sns|pas de|pas besoin|aucun|rien)\b/;
+
+/** Réponse qui annule ou change le changement de statut proposé. */
+const MOVE_CANCEL =
+  /\b(plutot|annule|annuler|stop|laisse|oublie|attends|finalement|ne (le |la )?(deplace|passe|bouge) pas)\b/;
 
 /** Réponse qui parle de tâches ajoutées ou faites. */
 const MENTIONS_TASKS = /\btaches?\b/;
@@ -82,7 +120,7 @@ function targetStatus(text) {
 
 /** Mots sans information sur QUEL ticket est visé. */
 const FILLER =
-  /\b(stp|svp|merci|de|peux|tu|vous|pouvez|le|la|l|les|ce|cet|ca|mon|ma|moi|ticket|dossier|demande|en|au|a|statut|colonne|maintenant|directement|passe|passer|mets|met|mettre|deplace|deplacer|bascule|basculer|cloture|cloturer|clos|ferme|fermer|annule|annuler|remets|remettre|attente|cours|resolu|nouveau)\b/g;
+  /\b(stp|svp|s|il|te|vous|plait|please|merci|de|peux|tu|vous|pouvez|le|la|l|les|ce|cet|ca|mon|ma|moi|ticket|dossier|demande|en|au|a|statut|colonne|maintenant|directement|passe|passer|mets|met|mettre|deplace|deplacer|bascule|basculer|cloture|cloturer|clos|ferme|fermer|annule|annuler|remets|remettre|attente|cours|resolu|nouveau)\b/g;
 
 function designatesCurrent(text) {
   return text.replace(FILLER, " ").trim() === "";
@@ -349,6 +387,130 @@ export function parseModificationRecap(reply) {
   return Object.keys(args).length > 1 ? args : null;
 }
 
+/** Valeur d'un champ : après la flèche, sans parenthèse finale ni guillemets. */
+function fieldValue(value) {
+  return value
+    ?.split("→")
+    .at(-1)
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .replace(/^[«"“'\s]+|[»"”'\s.]+$/g, "")
+    .trim();
+}
+
+/** « CAT > SC1 > SC2 » → { categorie, sous_categorie_1, … }. */
+function categoryPath(path) {
+  const [categorie, sc1, sc2, sc3] = path
+    .split(">")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  return Object.fromEntries(
+    Object.entries({
+      categorie,
+      sous_categorie_1: sc1,
+      sous_categorie_2: sc2,
+      sous_categorie_3: sc3,
+    }).filter(([, val]) => val),
+  );
+}
+
+/**
+ * Relit une proposition de modification écrite par le modèle (et non par
+ * modifier_ticket) : numéro du ticket et champs à changer, en lignes
+ * « - Priorité : … » ou dans une phrase (« la priorité du ticket … à
+ * **Basse** », « la sous-catégorie **INFRA > SERVEURS > UPGRADE** »).
+ * Le serveur passe ces valeurs à modifier_ticket, dont le premier appel ne
+ * modifie rien : il renvoie son propre récapitulatif à confirmer.
+ * @returns {object | null} Arguments de modifier_ticket.
+ */
+export function parseModificationProposal(reply) {
+  const raw = String(reply ?? "");
+  const numero = raw.match(TCKCOD)?.[0];
+  if (!numero) return null;
+  const text = raw.replace(/[*`]+/g, "");
+  const line = (label) =>
+    fieldValue(text.match(new RegExp(`^\\s*[-•]?\\s*${label}\\s*:\\s*(.+)$`, "im"))?.[1]);
+  // Valeur en gras ou entre ` ` juste après le mot (« la priorité … à **Basse** »).
+  const bold = (re) => fieldValue(raw.match(re)?.[1]);
+
+  const args = { numero };
+  const priorite =
+    line("Priorit[ée]") ??
+    bold(/\bpriorit[ée](?!\p{L})[^.\n]*?(?<=\s)(?:en|à|a|sur)\s+(?:\*\*|`)([^*`\n]+)(?:\*\*|`)/iu);
+  if (priorite) args.priorite = priorite;
+  const service = line(RECAP_LABELS.service);
+  if (service) args.service = service;
+  const demandeur = line(RECAP_LABELS.demandeur);
+  if (demandeur) args.demandeur = demandeur;
+
+  const categorie =
+    line("Cat[ée]gorie") ??
+    bold(/(?<![-\w])cat[ée]gorie\s+(?:\*\*|`|«\s*)([^*`»\n]+?)(?:\*\*|`|\s*»)/i);
+  if (categorie) {
+    Object.assign(args, categoryPath(categorie));
+    for (const n of [1, 2, 3]) {
+      const sc = line(`Sous-cat[ée]gorie\\s*${n}`);
+      if (sc) args[`sous_categorie_${n}`] = sc;
+    }
+  } else {
+    // Sous-catégorie seule : utilisable si elle est donnée en chemin complet.
+    const path =
+      line("Sous-cat[ée]gorie") ??
+      bold(/\bsous-cat[ée]gorie\s+(?:\*\*|`|«\s*)([^*`»\n]+?)(?:\*\*|`|\s*»)/i);
+    if (path?.includes(">")) Object.assign(args, categoryPath(path));
+  }
+  return Object.keys(args).length > 1 ? args : null;
+}
+
+/**
+ * Relit une proposition de changement de statut écrite par le modèle
+ * (« Je vais déplacer le ticket … du statut Nouveau vers Résolu ») : numéro,
+ * statut cible (après « vers », sinon le dernier « à / en … ») et si elle
+ * demande un commentaire.
+ * @returns {{ numero: string, statut: string, asksComment: boolean } | null}
+ */
+export function parseMoveProposal(reply) {
+  const raw = String(reply ?? "");
+  const loose = looseText(raw).toLowerCase();
+  if (!MOVE_PROPOSAL.test(loose)) return null;
+  const numero = raw.match(TCKCOD)?.[0];
+  if (!numero) return null;
+  const sentence = raw.replace(/[*`«»"“”]+/g, "").split(/[.?!\n]/).find((s) => s.includes(numero));
+  const targets = [
+    ...(sentence ?? "").matchAll(/(?<=^|\s)(vers|à|a|en)\s+(?:le statut\s+)?([\p{L} ]+?)\s*(?=[,;(]|$)/giu),
+  ];
+  const chosen =
+    targets.find((m) => m[1].toLowerCase() === "vers") ?? targets.at(-1);
+  const statut = chosen ? targetStatus(looseText(chosen[2]).toLowerCase()) : undefined;
+  if (!statut) return null;
+  return { numero, statut, asksComment: /\bcommentaire\b/.test(loose) };
+}
+
+/**
+ * Réponse de l'utilisateur à une proposition de changement de statut :
+ * arguments de deplacer_ticket, ou null si elle ne confirme pas (le modèle
+ * répond alors). « non » / « sans commentaire » ne valent confirmation que
+ * si la proposition demandait un commentaire ; un autre texte devient alors
+ * le commentaire.
+ */
+function moveFromAnswer(proposal, answer) {
+  const text = String(answer ?? "").trim();
+  const loose = looseText(text).toLowerCase();
+  const args = { numero: proposal.numero, statut: proposal.statut };
+  if (isPlainConfirmation(text)) return args;
+  if (!proposal.asksComment || !loose || MOVE_CANCEL.test(loose)) return null;
+  if (NO_COMMENT.test(loose) && loose.split(/\s+/).length <= 4) return args;
+  if (
+    targetStatus(loose) ||
+    TCKCOD.test(text) ||
+    CREATE_REQUEST.test(loose) ||
+    /\?\s*$/.test(text) ||
+    text.length > 1000
+  ) {
+    return null;
+  }
+  return { ...args, commentaire: text };
+}
+
 const MODIFY_FALLBACK =
   "Je n'ai pas modifié le ticket. Redis-moi quel ticket et ce qu'il faut changer, et je te prépare le récapitulatif à confirmer.";
 const TASKS_FALLBACK =
@@ -356,6 +518,8 @@ const TASKS_FALLBACK =
 
 const CREATE_FALLBACK =
   "Je n'ai pas créé le ticket. Redis-moi le titre, la description et le service destinataire, et je te prépare le récapitulatif à confirmer.";
+const ACTION_FALLBACK =
+  "Je n'ai encore rien fait. Redis-moi le ticket et ce que tu veux changer, et je te prépare la modification à confirmer.";
 const MOVE_FALLBACK =
   "Je n'ai pas changé le statut du ticket. Redis-moi quel ticket et quel statut, et je m'en occupe.";
 
@@ -392,15 +556,31 @@ export function isPlainConfirmation(text) {
  */
 export function ticketingCallBeforeModel({ messages = [] }) {
   if (messages.at(-1)?.role !== "user") return null;
-  if (!isPlainConfirmation(messages.at(-1).content)) return null;
 
   const lastReply = lastByRole(messages, "assistant");
   if (!lastReply) return null;
   const previousReply = looseText(lastReply).toLowerCase();
 
+  // Proposition de changement de statut : « oui », ou réponse à la question
+  // sur le commentaire (« non », « sans commentaire », le commentaire).
+  const move = parseMoveProposal(lastReply);
+  if (move) {
+    const args = moveFromAnswer(move, messages.at(-1).content);
+    return args ? { call: { name: "deplacer_ticket", args } } : null;
+  }
+
+  if (!isPlainConfirmation(messages.at(-1).content)) return null;
+
   if (previousReply.includes(looseText(MODIFY_RECAP_INTRO).toLowerCase())) {
-    const args = parseModificationRecap(lastReply);
+    const args = parseModificationRecap(lastReply) ?? parseModificationProposal(lastReply);
     return args ? { call: { name: "modifier_ticket", args } } : null;
+  }
+  // Proposition de modification écrite par le modèle : modifier_ticket
+  // renvoie son récapitulatif (le seul qui vaut confirmation), au lieu
+  // d'un nouveau « Je fais cette modification ? » du modèle.
+  if (MODIFY_PROPOSAL.test(previousReply) && !looksLikeRecap(previousReply, lastReply)) {
+    const args = parseModificationProposal(lastReply);
+    if (args) return { call: { name: "modifier_ticket", args } };
   }
   if (looksLikeRecap(previousReply, lastReply)) {
     const args = parseCreationRecap(lastReply);
@@ -474,6 +654,18 @@ export function reviewTicketingReply({
     };
   }
 
+  // État d'un champ décrit sans aucun outil de lecture ni de modification
+  // (« la priorité est maintenant Basse ») : souvent une modification
+  // imaginée.
+  const readCalled = READ_TOOLS.some((name) => ran(name).length > 0);
+  if (!modified && !moved && !created && !tasksDone && !readCalled && CLAIMS_STATE.test(text)) {
+    return {
+      retry:
+        "ATTENTION : aucun outil n'a lu ni modifié ce ticket pendant cette réponse : tu ne peux pas affirmer sa priorité, sa catégorie ou son statut. Si l'utilisateur a demandé une modification, appelle MAINTENANT modifier_ticket (ou deplacer_ticket pour un statut). Sinon, réponds sans affirmer d'état.",
+      fallback: MODIFY_FALLBACK,
+    };
+  }
+
   // Récapitulatif de modification renvoyé par l'outil : affiché tel quel
   // (le « oui » qui suit doit retrouver ces valeurs exactes).
   const pendingEdit = ran("modifier_ticket").at(-1)?.result;
@@ -492,8 +684,16 @@ export function reviewTicketingReply({
     };
   }
 
-  // Récapitulatif de modification rédigé à la main : on veut celui de l'outil.
-  if (!modifyCalled && text.includes(looseText(MODIFY_RECAP_INTRO).toLowerCase())) {
+  // Récapitulatif ou annonce de modification rédigé à la main : on veut
+  // celui de l'outil. Si le ticket et les champs se relisent, le serveur
+  // appelle modifier_ticket (qui ne modifie rien et renvoie son
+  // récapitulatif à confirmer) ; sinon on relance le modèle.
+  const writesModifyRecap = text.includes(looseText(MODIFY_RECAP_INTRO).toLowerCase());
+  if (!modifyCalled && (writesModifyRecap || MODIFY_PROPOSAL.test(text))) {
+    const args = parseModificationProposal(content);
+    if (args) return { call: { name: "modifier_ticket", args }, fallback: MODIFY_FALLBACK };
+  }
+  if (!modifyCalled && writesModifyRecap) {
     return {
       retry:
         "N'écris pas le récapitulatif toi-même : appelle modifier_ticket avec le ticket et les seuls champs à changer ; l'outil renvoie le texte à afficher (texte_a_afficher).",
@@ -643,6 +843,20 @@ export function reviewTicketingReply({
     return {
       retry:
         "L'utilisateur vient de donner le commentaire demandé pour la mise en attente : appelle MAINTENANT deplacer_ticket avec le même ticket, le statut « En attente » et ce `commentaire`.",
+    };
+  }
+
+  // Action annoncée pour plus tard (« Un instant. », « Je vais vérifier… »)
+  // sans aucun outil ni question : l'utilisateur attendrait pour rien.
+  if (
+    !executed.length &&
+    PROMISES_ACTION.test(text) &&
+    !/\?/.test(String(content ?? ""))
+  ) {
+    return {
+      retry:
+        "Tu annonces une action sans l'avoir faite : rien ne se passe après ta réponse. Appelle MAINTENANT l'outil qui la fait ; s'il te manque une information, pose la question ; si aucun outil ne permet de le faire, dis-le simplement.",
+      fallback: ACTION_FALLBACK,
     };
   }
 
