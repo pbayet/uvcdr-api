@@ -10,6 +10,10 @@ import corsOptions from "./config/cors.config.js";
 import { logger } from "./config/logger.config.js";
 import { initDatabases, closeAllPools } from "./config/db/index.js";
 import { initWebSocket } from "./config/websocket/wsManager.js";
+import {
+  startAppStatusWatcher,
+  stopAppStatusWatcher,
+} from "./modules/usersmanager/appStatusWatcher.js";
 import { generalLimiter, authLimiter } from "./config/rateLimit.config.js";
 
 import { closeAllPreparedStatements } from "./core/utils/db.utils.js";
@@ -268,6 +272,8 @@ process.on("unhandledRejection", (reason) => {
   app.use(errorHandler);
 
   initWebSocket(server);
+  // Maintenance et version des applications, diffusées en temps réel aux fronts.
+  startAppStatusWatcher();
 
   const PORT = process.env.PORT || 3001;
   server.listen(PORT, () => {
@@ -285,6 +291,7 @@ process.on("unhandledRejection", (reason) => {
   async function gracefulShutdown(signal) {
     logger.info(`[SHUTDOWN] Signal ${signal} reçu — fermeture propre...`);
 
+    stopAppStatusWatcher();
     await closeAllPreparedStatements().catch(() => {});
     await closeAllPools().catch(() => {});
 
