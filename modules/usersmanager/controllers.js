@@ -632,7 +632,9 @@ export async function upsertApplication(req) {
     DOCLNK,
     IMGLNK,
     ACTIVE,
-    0,
+    // Maintenance non éditée ici : inchangée en modification, 0 en création
+    // (elle était remise à 0 à chaque enregistrement de la fiche).
+    null,
     APPTYP,
   );
 

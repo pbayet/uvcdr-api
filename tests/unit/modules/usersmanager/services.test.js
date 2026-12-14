@@ -100,6 +100,18 @@ describe("modules/usersmanager/services :: getHomeApplications (logique pure, sa
 describe("modules/usersmanager/services :: écritures", () => {
   beforeEach(() => runQuery.mockReset());
 
+  it("upsertApplication ne touche pas à la maintenance sans valeur (MNTCE NULL)", async () => {
+    runQuery.mockResolvedValue({ recordset: [{ APPID: 9 }] });
+    await expect(
+      services.upsertApplication(1, 9, "FAQ", "FAQ", null, null, null, null, null, true, null, undefined),
+    ).resolves.toBe(9);
+
+    const { query, inputs } = runQuery.mock.calls[0][0];
+    expect(inputs.MNTCE.value).toBeNull();
+    expect(query).toContain("A.MNTCE  = ISNULL(@MNTCE, A.MNTCE)");
+    expect(query).toContain("ISNULL(@MNTCE, 0)");
+  });
+
   it("postLoginStats transmet SUCCESS/EMAIL/APPCOD et retourne true", async () => {
     runQuery.mockResolvedValue({ recordset: [] });
     await expect(services.postLoginStats(true, "a@b.com", "TICKETING")).resolves.toBe(true);

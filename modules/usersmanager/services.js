@@ -1048,7 +1048,8 @@ export async function upsertApplication(
            A.DOCLNK = @DOCLNK,
            A.IMGLNK = @IMGLNK,
            A.ACTIVE = @ACTIVE,
-           A.MNTCE  = @MNTCE,
+           -- NULL : maintenance inchangée (non éditée par l'écran Applications).
+           A.MNTCE  = ISNULL(@MNTCE, A.MNTCE),
            A.APPTYP = ISNULL(@APPTYP, A.APPTYP),
            A.UPDDAT = SYSDATETIME(),
            A.UPDUSR = @USRID
@@ -1061,7 +1062,7 @@ export async function upsertApplication(
         INSERT INTO APPLICATIONS
         ([APPCOD],[APPNAM],[APPDES],[LOGLNK],[APPLNK],[ACTIVE],[CREDAT],[UPDDAT],[CREUSR],[UPDUSR],[DOCLNK],[IMGLNK],[MNTCE],[APPTYP])
         OUTPUT INSERTED.APPID INTO @Result
-        VALUES (@APPCOD, @APPNAM, @APPDES, @LOGLNK, @APPLNK, @ACTIVE, SYSDATETIME(), SYSDATETIME(), @USRID, @USRID, @DOCLNK, @IMGLNK, @MNTCE, ISNULL(@APPTYP, 'APP'));
+        VALUES (@APPCOD, @APPNAM, @APPDES, @LOGLNK, @APPLNK, @ACTIVE, SYSDATETIME(), SYSDATETIME(), @USRID, @USRID, @DOCLNK, @IMGLNK, ISNULL(@MNTCE, 0), ISNULL(@APPTYP, 'APP'));
     END;
 
     SELECT APPID FROM @Result;
@@ -1077,7 +1078,7 @@ export async function upsertApplication(
       DOCLNK: { type: sql.NVarChar(500), value: DOCLNK },
       IMGLNK: { type: sql.NVarChar(500), value: IMGLNK },
       ACTIVE: { type: sql.Bit, value: ACTIVE },
-      MNTCE: { type: sql.Bit, value: MNTCE },
+      MNTCE: { type: sql.Bit, value: MNTCE ?? null },
       APPTYP: { type: sql.VarChar(10), value: APPTYP ?? null },
     },
   });

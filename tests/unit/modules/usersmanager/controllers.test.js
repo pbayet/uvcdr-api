@@ -429,6 +429,8 @@ describe("modules/usersmanager/controllers :: temps réel (broadcastUsersManager
       type: "usersmanager.application.updated",
       payload: { APPID: 9 },
     });
+    // Maintenance non éditée par l'écran : jamais remise à 0 (MNTCE NULL).
+    expect(services.upsertApplication.mock.calls.at(-1)[10]).toBeNull();
   });
 
   it("versions : updated { VID, APPCOD } et deleted { VID }", async () => {
