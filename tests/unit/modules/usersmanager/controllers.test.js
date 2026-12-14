@@ -429,8 +429,21 @@ describe("modules/usersmanager/controllers :: temps réel (broadcastUsersManager
       type: "usersmanager.application.updated",
       payload: { APPID: 9 },
     });
-    // Maintenance non éditée par l'écran : jamais remise à 0 (MNTCE NULL).
+    // MNTCE absent : jamais remise à 0 (MNTCE NULL).
     expect(services.upsertApplication.mock.calls.at(-1)[10]).toBeNull();
+  });
+
+  it("upsertApplication : MNTCE transmis (booléen ou chaîne)", async () => {
+    services.upsertApplication.mockResolvedValue(9);
+    services.getApplications.mockResolvedValue([{ APPID: 9 }]);
+    await controllers.upsertApplication(
+      buildReq({ body: { APPID: 9, APPCOD: "USRMAN", APPNAM: "Users", MNTCE: true } }),
+    );
+    expect(services.upsertApplication.mock.calls.at(-1)[10]).toBe(true);
+    await controllers.upsertApplication(
+      buildReq({ body: { APPID: 9, APPCOD: "USRMAN", APPNAM: "Users", MNTCE: "false" } }),
+    );
+    expect(services.upsertApplication.mock.calls.at(-1)[10]).toBe(false);
   });
 
   it("versions : updated { VID, APPCOD } et deleted { VID }", async () => {

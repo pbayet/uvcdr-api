@@ -615,6 +615,7 @@ export async function upsertApplication(req) {
     IMGLNK,
     ACTIVE,
     APPTYP,
+    MNTCE,
   } = v.upsertApplicationSchema.parse(
     (await requestUtils.getRequestParams(req)).params,
   );
@@ -632,9 +633,8 @@ export async function upsertApplication(req) {
     DOCLNK,
     IMGLNK,
     ACTIVE,
-    // Maintenance non éditée ici : inchangée en modification, 0 en création
-    // (elle était remise à 0 à chaque enregistrement de la fiche).
-    null,
+    // Absent : maintenance inchangée en modification, 0 en création.
+    MNTCE ?? null,
     APPTYP,
   );
 

@@ -1048,7 +1048,7 @@ export async function upsertApplication(
            A.DOCLNK = @DOCLNK,
            A.IMGLNK = @IMGLNK,
            A.ACTIVE = @ACTIVE,
-           -- NULL : maintenance inchangée (non éditée par l'écran Applications).
+           -- NULL : maintenance inchangée (champ absent de la requête).
            A.MNTCE  = ISNULL(@MNTCE, A.MNTCE),
            A.APPTYP = ISNULL(@APPTYP, A.APPTYP),
            A.UPDDAT = SYSDATETIME(),

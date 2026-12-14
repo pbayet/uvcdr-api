@@ -88,6 +88,15 @@ export const upsertApplicationSchema = z.object({
   // SERVICE : droits seulement, jamais listé (ex. Unisson, APPCOD UNS).
   // Absent : inchangé en modification, APP en création.
   APPTYP: z.enum(APPLICATION_TYPES, "APPTYP doit valoir APP ou SERVICE.").optional(),
+  // Mode maintenance (APPLICATIONS.MNTCE). Absent ou null : inchangé en
+  // modification, 0 en création. Pas de z.coerce.boolean() : "false" et "0"
+  // donneraient true.
+  MNTCE: z
+    .preprocess(
+      (val) => (val === "true" || val === "1" || val === 1 ? true : val === "false" || val === "0" || val === 0 ? false : val),
+      z.boolean("MNTCE doit être un booléen."),
+    )
+    .nullish(),
 });
 
 export const servicePositionPatchSchema = z.object({
