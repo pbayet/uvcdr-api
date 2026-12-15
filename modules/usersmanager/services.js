@@ -1013,15 +1013,19 @@ export async function setUserPasswordHash(
 }
 
 /**
- * Utilisateur externe actif à qui (ré)envoyer un mot de passe temporaire
- * (réinitialisation depuis users-manager) : `null` s'il n'existe pas, n'est
- * pas externe ou est inactif.
+ * Utilisateur externe actif : réinitialisation depuis users-manager, et lien
+ * de changement de mot de passe (/login/password/:token, qui compare
+ * l'empreinte de PSWHSH). `null` s'il n'existe pas, n'est pas externe ou est
+ * inactif.
  */
 export async function getActiveExternalUser(USRID) {
   const result = await runQuery({
     moduleUrl: import.meta.url,
     query: `
-    SELECT TOP 1 U.USRID, U.EMAIL, U.FSTNAM, U.LSTNAM
+    SELECT TOP 1
+      U.USRID, U.EMAIL, U.FSTNAM, U.LSTNAM, U.PSWHSH,
+      CAST(ISNULL(U.PSWTMP, 0) AS BIT) AS PSWTMP,
+      U.PSWEXP
     FROM USERS AS U
     WHERE U.USRID = @USRID
       AND U.ISEXT = 1

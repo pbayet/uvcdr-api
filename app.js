@@ -240,7 +240,13 @@ process.on("unhandledRejection", (reason) => {
     authMiddlewares.loginMiddleware,
   );
 
-  // Utilisateur externe : remplace son mot de passe (temporaire) par le sien.
+  // Utilisateur externe : lien /login/password/:token (vérification, puis
+  // remplacement du mot de passe temporaire par le sien).
+  app.post(
+    `/${process.env.API_BASE_ROUTE}/auth/password/link`,
+    authLimiter,
+    authMiddlewares.checkPasswordLinkMiddleware,
+  );
   app.post(
     `/${process.env.API_BASE_ROUTE}/auth/password`,
     authLimiter,

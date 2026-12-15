@@ -14,8 +14,14 @@ import {
   getPermission,
   postLoginStats,
   getExternalUserPassword,
+  getActiveExternalUser,
   setUserPasswordHash,
 } from "../../modules/usersmanager/services.js";
+import {
+  createPasswordLinkToken,
+  verifyPasswordLinkToken,
+  matchesCurrentPassword,
+} from "../utils/passwordLink.utils.js";
 import { formatUsers } from "../../modules/usersmanager/utils.js";
 import { logger } from "../../config/logger.config.js";
 
@@ -156,63 +162,95 @@ export function isStrongPassword(password) {
   );
 }
 
+/** Validité d'un lien émis après connexion avec un mot de passe temporaire sans date d'expiration. */
+const LOGIN_LINK_TTL_MS = 60 * 60 * 1000;
+
 /**
- * POST /auth/password { email, password, newPassword } — public (pas de
- * token : l'utilisateur ne peut pas se connecter avec un mot de passe
- * temporaire), protégé par authLimiter et l'anti-bruteforce du login.
+ * Lien de changement de mot de passe pour un externe dont le mot de passe
+ * temporaire vient d'être vérifié (loginMiddleware) : expire avec le mot de
+ * passe temporaire, ou dans 1 h s'il n'a pas de date d'expiration.
+ */
+function buildLoginPasswordLink(externalUser) {
+  const expiresAt = externalUser.PSWEXP
+    ? new Date(externalUser.PSWEXP)
+    : new Date(Date.now() + LOGIN_LINK_TTL_MS);
+  return createPasswordLinkToken({
+    USRID: externalUser.USRID,
+    PSWHSH: externalUser.PSWHSH,
+    expiresAt,
+  });
+}
+
+/**
+ * Utilisateur externe actif visé par un lien /login/password/:token encore
+ * valable (signature, expiration, et mot de passe inchangé depuis l'envoi du
+ * lien) — sinon INVALID_PASSWORD_LINK.
+ */
+async function resolvePasswordLink(token) {
+  if (!token) throw new Error("MISSING_PARAMETERS");
+
+  const link = verifyPasswordLinkToken(token);
+  const user = await getActiveExternalUser(link.USRID);
+
+  if (!user || !matchesCurrentPassword(link, user.PSWHSH)) {
+    throw new Error("INVALID_PASSWORD_LINK");
+  }
+  return { link, user };
+}
+
+/**
+ * POST /auth/password/link { token } — public (authLimiter).
+ * Vérifie un lien de changement de mot de passe et renvoie à la page
+ * /login/password/:token de quoi l'afficher (email, nom, expiration), sans
+ * que l'utilisateur ait à saisir son email. Jeton dans le corps et non dans
+ * l'URL de l'API : pas de trace dans les logs d'accès.
+ */
+export async function checkPasswordLinkMiddleware(req, res, next) {
+  try {
+    const { token } = (await requestUtils.getRequestParams(req)).params;
+    const { link, user } = await resolvePasswordLink(token);
+
+    res.status(200).json({
+      EMAIL: user.EMAIL,
+      FULLNAME: [user.FSTNAM, user.LSTNAM].filter(Boolean).join(" "),
+      EXPIRES: link.expiresAt.toISOString(),
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /auth/password { token, newPassword } — public (pas de token de
+ * session : l'utilisateur ne peut pas se connecter avec un mot de passe
+ * temporaire), protégé par authLimiter.
  *
- * Un utilisateur EXTERNE remplace son mot de passe (temporaire non expiré, ou
- * déjà choisi) par un mot de passe de son choix : PSWTMP = 0, PSWEXP = NULL.
- * Un email inconnu, interne ou un mauvais mot de passe donnent la même
- * réponse (INVALID_CREDENTIALS) qu'au login. Les comptes AD changent leur
- * mot de passe sur leur PC, pas ici.
+ * L'utilisateur EXTERNE visé par le lien (cf. core/utils/passwordLink.utils.js)
+ * remplace son mot de passe par un mot de passe de son choix : PSWTMP = 0,
+ * PSWEXP = NULL. Le hash change, ce qui invalide le lien utilisé et tous ceux
+ * émis avant (usage unique). Les comptes AD changent leur mot de passe sur
+ * leur PC, pas ici.
  */
 export async function changeExternalPasswordMiddleware(req, res, next) {
-  const { email, password, newPassword } = (
-    await requestUtils.getRequestParams(req)
-  ).params;
-  const ip = req.ip || req.headers["x-forwarded-for"] || "unknown";
-  let credentialsChecked = false;
-
   try {
-    if (!email || !password || !newPassword) throw new Error("MISSING_PARAMETERS");
+    const { token, newPassword } = (await requestUtils.getRequestParams(req))
+      .params;
+    if (!newPassword) throw new Error("MISSING_PARAMETERS");
 
-    checkBruteForce(email);
-    checkBruteForce(ip);
+    const { user } = await resolvePasswordLink(token);
 
-    const externalUser = await getExternalUserPassword(email);
-    const authenticated = Boolean(
-      externalUser?.PSWHSH &&
-        (await verifyPassword(externalUser.PSWHSH, password)),
-    );
-    if (!authenticated) throw new Error("INVALID_CREDENTIALS");
-
-    credentialsChecked = true;
-    resetAttempts(email);
-    resetAttempts(ip);
-
-    if (isTempPasswordExpired(externalUser)) {
-      throw new Error("TEMP_PASSWORD_EXPIRED");
-    }
     if (!isStrongPassword(newPassword)) throw new Error("PASSWORD_TOO_WEAK");
-    if (newPassword === password) throw new Error("PASSWORD_REUSED");
+    if (await verifyPassword(user.PSWHSH, newPassword)) {
+      throw new Error("PASSWORD_REUSED");
+    }
 
-    await setUserPasswordHash(
-      externalUser.USRID,
-      await hashPassword(newPassword),
-      null,
-    );
+    await setUserPasswordHash(user.USRID, await hashPassword(newPassword), null);
 
     logger.info(
-      `[PASSWORD_CHANGE] Mot de passe externe changé (USRID=${externalUser.USRID}).`,
+      `[PASSWORD_CHANGE] Mot de passe externe changé (USRID=${user.USRID}).`,
     );
     res.status(200).json(true);
   } catch (err) {
-    if (!credentialsChecked && err?.message === "INVALID_CREDENTIALS") {
-      await randomDelay();
-      registerFailedAttempt(email);
-      registerFailedAttempt(ip);
-    }
     next(err);
   }
 }
@@ -306,14 +344,16 @@ export async function loginMiddleware(req, res, next) {
     if (externalAuthenticated && externalUser.PSWTMP) {
       // Mot de passe temporaire (généré par l'API) : correct, mais il ne
       // donne accès à rien tant que l'utilisateur n'a pas choisi le sien
-      // (POST /auth/password, page /password du front login).
+      // (POST /auth/password, page /password/:token du front login).
       resetAttempts(email);
       resetAttempts(ip);
-      throw new Error(
-        isTempPasswordExpired(externalUser)
-          ? "TEMP_PASSWORD_EXPIRED"
-          : "PASSWORD_CHANGE_REQUIRED",
-      );
+      if (isTempPasswordExpired(externalUser)) {
+        throw new Error("TEMP_PASSWORD_EXPIRED");
+      }
+      // Le front login redirige vers /password/:token (sans saisie d'email).
+      const err = new Error("PASSWORD_CHANGE_REQUIRED");
+      err.data = { token: buildLoginPasswordLink(externalUser) };
+      throw err;
     }
 
     if (!externalAuthenticated) {

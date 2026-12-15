@@ -135,6 +135,10 @@ export const errorHandler = (err, req, res, next) => {
         message,
         description,
         values,
+        // Données complémentaires pour le front (ex. jeton du lien de
+        // changement de mot de passe sur PASSWORD_CHANGE_REQUIRED) : jamais
+        // journalisées, contrairement à `values` qui entrent dans le message.
+        ...(err.data ? { data: err.data } : {}),
       },
     });
   }

@@ -119,7 +119,7 @@ export const ERROR_REGISTRY = {
   // Utilisateur externe dont le mot de passe est encore le mot de passe
   // TEMPORAIRE généré par l'API (USERS.PSWTMP) : levée par loginMiddleware
   // APRÈS vérification du mot de passe — le front login renvoie alors vers sa page
-  // /password. 460 (comme ACCESS_DENIED_WO_LOGOUT) : identifiants corrects,
+  // /password/:token (jeton dans error.data). 460 (comme ACCESS_DENIED_WO_LOGOUT) : identifiants corrects,
   // et les fronts déconnectent/redirigent automatiquement sur 401/403.
   PASSWORD_CHANGE_REQUIRED: {
     CODE: 1112,
@@ -145,6 +145,18 @@ export const ERROR_REGISTRY = {
       fr: "Votre mot de passe temporaire a expiré. Demandez à votre interlocuteur UVCDR de le réinitialiser.",
     },
     HTTP_RESPONSE_CODE: 460,
+  },
+
+  // Lien /login/password/:token invalide : signature, expiration, ou mot de
+  // passe déjà changé/réinitialisé depuis son envoi (lien à usage unique).
+  INVALID_PASSWORD_LINK: {
+    CODE: 1116,
+    MESSAGE: { en: "Invalid link", fr: "Lien invalide ou expiré" },
+    DESCRIPTION: {
+      en: "This link has expired or has already been used. Ask your contact at UVCDR for a new one.",
+      fr: "Ce lien a expiré ou a déjà été utilisé. Demandez à votre interlocuteur UVCDR de réinitialiser votre mot de passe.",
+    },
+    HTTP_RESPONSE_CODE: 410,
   },
 
   PASSWORD_TOO_WEAK: {

@@ -16,6 +16,9 @@ const filesServices = await import("../../../../modules/files/services.js");
 const { broadcastToAll } = await import("../../../../config/websocket/wsManager.js");
 const controllers = await import("../../../../modules/usersmanager/controllers.js");
 const { clearCache } = await import("../../../../core/utils/request.utils.js");
+const { verifyPasswordLinkToken, matchesCurrentPassword } = await import(
+  "../../../../core/utils/passwordLink.utils.js"
+);
 
 function buildReq({ payload = { data: { id: 1 }, application: "TICKETING" }, body = {}, query = {} } = {}) {
   return { method: "POST", payload, body, query, params: {}, headers: {} };
@@ -188,7 +191,12 @@ describe("modules/usersmanager/controllers :: upsertUser (mot de passe externe)"
     const mail = services.sendExternalAccessMail.mock.calls[0][0];
     expect(mail.data.LOGIN).toBe(base.EMAIL);
     expect(mail.data.TEMP_PASSWORD).toHaveLength(12);
-    expect(mail.data.ACTION_URL).toBe("https://apps.test/login/password");
+    // Lien /login/password/<jeton> lié à ce mot de passe (cf. passwordLink.utils).
+    const prefix = "https://apps.test/login/password/";
+    expect(mail.data.ACTION_URL.startsWith(prefix)).toBe(true);
+    const link = verifyPasswordLinkToken(decodeURIComponent(mail.data.ACTION_URL.slice(prefix.length)));
+    expect(link.USRID).toBe(7);
+    expect(matchesCurrentPassword(link, hash)).toBe(true);
     expect(mail.data.NOTICES_HTML).toContain("temporaire");
     expect(JSON.stringify(result)).not.toContain(mail.data.TEMP_PASSWORD);
     expect(result.PASSWORD).toMatchObject({ status: "GENERATED", email: base.EMAIL });

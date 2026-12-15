@@ -11,6 +11,7 @@ import { logger } from "../../config/logger.config.js";
 import { broadcastToAll } from "../../config/websocket/wsManager.js";
 import * as passwordUtils from "../../core/utils/passwords.utils.js";
 import { renderNoticeList } from "../../core/services/mail.service.js";
+import { createPasswordLinkToken } from "../../core/utils/passwordLink.utils.js";
 
 /**
  * Temps réel (config/websocket/wsManager.js, client @uvcdr/realtime côté
@@ -537,13 +538,16 @@ function getTempPasswordDays() {
 }
 
 /**
- * Page où l'utilisateur externe remplace son mot de passe temporaire (front
- * login, route /password) : bouton d'action du mail.
+ * Lien du bouton du mail : page du front login où l'utilisateur externe
+ * choisit son mot de passe, /login/password/:token (jeton signé, à usage
+ * unique, cf. core/utils/passwordLink.utils.js).
  */
-function getChangePasswordUrl() {
-  if (process.env.EXTERNAL_PASSWORD_URL) return process.env.EXTERNAL_PASSWORD_URL;
-  const base = (process.env.DOMAIN || "").replace(/\/+$/, "");
-  return base ? `${base}/login/password` : "";
+function getChangePasswordUrl(token) {
+  const base = (
+    process.env.EXTERNAL_PASSWORD_URL ||
+    (process.env.DOMAIN ? `${process.env.DOMAIN.replace(/\/+$/, "")}/login/password` : "")
+  ).replace(/\/+$/, "");
+  return base ? `${base}/${encodeURIComponent(token)}` : "";
 }
 
 function formatParisDateTime(date) {
@@ -580,6 +584,10 @@ async function issueTemporaryPassword({
   });
   const days = getTempPasswordDays();
   const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  // Hash calculé avant l'envoi : le lien du mail est lié à ce mot de passe
+  // (il devient invalide dès que le mot de passe change).
+  const hash = await passwordUtils.hashPassword(password);
+  const token = createPasswordLinkToken({ USRID, PSWHSH: hash, expiresAt });
 
   const isProd = process.env.NODE_ENV === "production";
   const to = isProd ? EMAIL : process.env.BASE_RECIPIENT_EMAIL;
@@ -606,12 +614,12 @@ async function issueTemporaryPassword({
           {
             type: "warning",
             label: "Mot de passe temporaire",
-            message: `Ce mot de passe ne permet pas encore d'accéder aux applications : vous devez d'abord choisir votre propre mot de passe avec le bouton ci-dessous. Il expire le ${formatParisDateTime(expiresAt)} (${days} jour${days > 1 ? "s" : ""}).`,
+            message: `Ce mot de passe ne permet pas encore d'accéder aux applications : vous devez d'abord choisir votre propre mot de passe avec le bouton ci-dessous (lien personnel, utilisable une seule fois). Le mot de passe et le lien expirent le ${formatParisDateTime(expiresAt)} (${days} jour${days > 1 ? "s" : ""}).`,
           },
         ]),
         LOGIN: EMAIL,
         TEMP_PASSWORD: password,
-        ACTION_URL: getChangePasswordUrl(),
+        ACTION_URL: getChangePasswordUrl(token),
         ACTION_LABEL: "Choisir mon mot de passe",
       },
     });
@@ -622,7 +630,6 @@ async function issueTemporaryPassword({
     return { status: "MAIL_FAILED", email: EMAIL };
   }
 
-  const hash = await passwordUtils.hashPassword(password);
   await services.setUserPasswordHash(USRID, hash, postUSRID, { expiresAt });
 
   logger.info(
