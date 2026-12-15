@@ -157,6 +157,73 @@ describe("modules/usersmanager/controllers :: upsertUser", () => {
   });
 });
 
+describe("modules/usersmanager/controllers :: upsertUser (mot de passe externe)", () => {
+  const base = { LSTNAM: "Martin", FSTNAM: "Léa", EMAIL: "lea.martin@ext.com" };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    services.upsertUser.mockResolvedValue(7);
+    services.getUserById.mockResolvedValue([buildRawUserRow({ USRID: 7 })]);
+    services.setUserPasswordHash.mockResolvedValue(undefined);
+    services.sendExternalAccessMail.mockResolvedValue({ messageId: "x" });
+    process.env.BASE_RECIPIENT_EMAIL = "dev@test.com";
+  });
+
+  it("création d'un externe : génère un hash Argon2id et envoie le mot de passe par mail", async () => {
+    const result = await controllers.upsertUser(buildReq({ body: { ...base, ISEXT: true } }));
+
+    expect(services.getUserCredentialState).not.toHaveBeenCalled();
+    expect(services.setUserPasswordHash).toHaveBeenCalledOnce();
+    const [usrid, hash] = services.setUserPasswordHash.mock.calls[0];
+    expect(usrid).toBe(7);
+    expect(hash).toMatch(/^\$argon2id\$/);
+
+    const mail = services.sendExternalAccessMail.mock.calls[0][0];
+    expect(mail.data.LOGIN).toBe(base.EMAIL);
+    expect(mail.data.TEMP_PASSWORD).toHaveLength(12);
+    expect(JSON.stringify(result)).not.toContain(mail.data.TEMP_PASSWORD);
+    expect(result.PASSWORD).toEqual({ status: "GENERATED", email: base.EMAIL });
+  });
+
+  it("passage interne → externe : génère le mot de passe", async () => {
+    services.getUserCredentialState.mockResolvedValue({ ISEXT: false, HASPSW: false });
+    const result = await controllers.upsertUser(
+      buildReq({ body: { ...base, USRID: 7, ISEXT: true } }),
+    );
+    expect(services.sendExternalAccessMail).toHaveBeenCalledOnce();
+    expect(result.PASSWORD.status).toBe("GENERATED");
+  });
+
+  it("externe disposant déjà d'un mot de passe : rien n'est régénéré", async () => {
+    services.getUserCredentialState.mockResolvedValue({ ISEXT: true, HASPSW: true });
+    const result = await controllers.upsertUser(
+      buildReq({ body: { ...base, USRID: 7, ISEXT: true } }),
+    );
+    expect(services.setUserPasswordHash).not.toHaveBeenCalled();
+    expect(services.sendExternalAccessMail).not.toHaveBeenCalled();
+    expect(result.PASSWORD.status).toBe("UNCHANGED");
+  });
+
+  it("passage externe → interne : supprime le hash", async () => {
+    services.getUserCredentialState.mockResolvedValue({ ISEXT: true, HASPSW: true });
+    const result = await controllers.upsertUser(
+      buildReq({ body: { ...base, USRID: 7, ISEXT: false } }),
+    );
+    expect(services.setUserPasswordHash).toHaveBeenCalledWith(7, null, 1);
+    expect(services.sendExternalAccessMail).not.toHaveBeenCalled();
+    expect(result.PASSWORD.status).toBe("REMOVED");
+  });
+
+  it("échec du mail : le hash est retiré pour retenter au prochain enregistrement", async () => {
+    services.sendExternalAccessMail.mockRejectedValue(new Error("SMTP down"));
+    const result = await controllers.upsertUser(buildReq({ body: { ...base, ISEXT: true } }));
+
+    expect(services.setUserPasswordHash).toHaveBeenCalledTimes(2);
+    expect(services.setUserPasswordHash.mock.calls[1]).toEqual([7, null, 1]);
+    expect(result.PASSWORD.status).toBe("MAIL_FAILED");
+  });
+});
+
 describe("modules/usersmanager/controllers :: getLastVersionDetails", () => {
   beforeEach(() => vi.clearAllMocks());
 

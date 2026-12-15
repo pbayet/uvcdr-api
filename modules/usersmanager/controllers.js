@@ -9,6 +9,7 @@ import { getAiHistoryRetentionDays } from "../../core/config/aiHistory.config.js
 import { utcToParisIso } from "../../core/utils/dates.utils.js";
 import { logger } from "../../config/logger.config.js";
 import { broadcastToAll } from "../../config/websocket/wsManager.js";
+import * as passwordUtils from "../../core/utils/passwords.utils.js";
 
 /**
  * Temps réel (config/websocket/wsManager.js, client @uvcdr/realtime côté
@@ -446,6 +447,12 @@ export async function upsertUser(req) {
 
   const postUSRID = req?.payload?.data?.id;
 
+  // État avant enregistrement (externe ? mot de passe déjà défini ?) : sert à
+  // décider s'il faut générer ou supprimer le mot de passe (PSWHSH).
+  const previousCredentials = isCreation(USRID)
+    ? null
+    : await services.getUserCredentialState(USRID);
+
   if (ENTITYNAME) {
     await filesServices.deleteFileByEntity(ENTITYNAME, String(USRID));
   }
@@ -495,6 +502,16 @@ export async function upsertUser(req) {
     );
   }
 
+  const PASSWORD = await syncExternalUserPassword({
+    USRID: newUSRID,
+    ISEXT: Boolean(ISEXT),
+    HASPSW: Boolean(previousCredentials?.HASPSW),
+    EMAIL,
+    FSTNAM,
+    LSTNAM,
+    postUSRID,
+  });
+
   broadcastUsersManager(
     isCreation(USRID)
       ? "usersmanager.user.created"
@@ -505,7 +522,94 @@ export async function upsertUser(req) {
   const user = await services.getUserById(newUSRID);
   const formattedUser = await utils.formatUsers(user);
 
-  return formattedUser[0];
+  // PASSWORD : ce qui a été fait sur le mot de passe externe (le front en
+  // informe le gestionnaire) — jamais le mot de passe lui-même.
+  return { ...formattedUser[0], PASSWORD };
+}
+
+const EXTERNAL_PASSWORD_LENGTH = 12;
+
+/**
+ * Mot de passe des utilisateurs externes (USERS.PSWHSH) — ils n'ont pas de
+ * compte LDAP/AD et s'authentifient avec ce mot de passe :
+ *   - externe sans mot de passe (création, passage interne → externe, ou
+ *     ancien externe jamais équipé) : un mot de passe est généré, son hash
+ *     Argon2id enregistré, puis il est envoyé par mail à l'utilisateur. Si
+ *     l'envoi échoue, le hash est retiré : le mot de passe n'aurait été
+ *     communiqué à personne, et le prochain enregistrement retentera ;
+ *   - interne avec un mot de passe (passage externe → interne) : le hash est
+ *     supprimé (l'utilisateur se connecte de nouveau via l'AD).
+ * Hors production, le mail part vers BASE_RECIPIENT_EMAIL (même règle que le
+ * module passwords).
+ *
+ * Retourne { status, email? } avec status parmi
+ * "GENERATED" | "MAIL_FAILED" | "REMOVED" | "UNCHANGED".
+ */
+async function syncExternalUserPassword({
+  USRID,
+  ISEXT,
+  HASPSW,
+  EMAIL,
+  FSTNAM,
+  LSTNAM,
+  postUSRID,
+}) {
+  if (!ISEXT) {
+    if (!HASPSW) return { status: "UNCHANGED" };
+    await services.setUserPasswordHash(USRID, null, postUSRID);
+    logger.info(`[USERSMANAGER] Mot de passe externe supprimé (USRID=${USRID}).`);
+    return { status: "REMOVED" };
+  }
+
+  if (HASPSW) return { status: "UNCHANGED" };
+
+  const password = passwordUtils.generatePassword({
+    length: EXTERNAL_PASSWORD_LENGTH,
+  });
+  const hash = await passwordUtils.hashPassword(password);
+  await services.setUserPasswordHash(USRID, hash, postUSRID);
+
+  const isProd = process.env.NODE_ENV === "production";
+  const to = isProd ? EMAIL : process.env.BASE_RECIPIENT_EMAIL;
+  const subject = "Vos identifiants d'accès aux applications UVCDR";
+
+  try {
+    if (!to) throw new Error("MISSING_RECIPIENT");
+
+    await services.sendExternalAccessMail({
+      to,
+      subject: isProd ? subject : `[DEV → ${EMAIL}] ${subject}`,
+      data: {
+        APP_NAME: "Applications UVCDR",
+        TITLE: "Votre accès aux applications UVCDR",
+        FULLNAME: [FSTNAM, LSTNAM].filter(Boolean).join(" "),
+        MESSAGE:
+          "Un compte vous a été ouvert sur les applications de l'Union des Vignerons des Côtes du Rhône.\nVoici vos identifiants de connexion :",
+        LOGIN: EMAIL,
+        TEMP_PASSWORD: password,
+        ACTION_URL: process.env.ADMIN_DOMAIN || "",
+        ACTION_LABEL: "Accéder aux applications",
+      },
+    });
+  } catch (err) {
+    // Mot de passe communiqué à personne : on ne le garde pas.
+    await services
+      .setUserPasswordHash(USRID, null, postUSRID)
+      .catch((e) =>
+        logger.error(
+          `[USERSMANAGER] Retrait du mot de passe externe impossible (USRID=${USRID}) : ${e?.message ?? e}`,
+        ),
+      );
+    logger.error(
+      `[USERSMANAGER] Envoi du mot de passe externe impossible (USRID=${USRID}) : ${err?.message ?? err}`,
+    );
+    return { status: "MAIL_FAILED", email: EMAIL };
+  }
+
+  logger.info(
+    `[USERSMANAGER] Mot de passe externe généré et envoyé (USRID=${USRID}).`,
+  );
+  return { status: "GENERATED", email: EMAIL };
 }
 
 export async function upsertService(req) {

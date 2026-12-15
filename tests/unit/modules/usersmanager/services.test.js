@@ -261,3 +261,20 @@ describe("modules/usersmanager/services :: toParisWallClock", () => {
     expect(services.toParisWallClock(new Date("2026-07-01T15:00:00Z")).toISOString()).toBe("2026-07-01T17:00:00.000Z");
   });
 });
+
+describe("modules/usersmanager/services :: upsertService", () => {
+  beforeEach(() => runQuery.mockReset());
+
+  it("génère SRVID (MAX + 1 sous verrou) quand la colonne n'est pas IDENTITY", async () => {
+    runQuery.mockResolvedValue({ recordset: [{ SRVID: 12 }] });
+
+    await expect(services.upsertService(1, -1, "INFO", "Informatique", null)).resolves.toBe(12);
+
+    const { query, inputs } = runQuery.mock.calls[0][0];
+    expect(query).toContain("COLUMNPROPERTY(OBJECT_ID('dbo.SERVICES'), 'SRVID', 'IsIdentity')");
+    expect(query).toContain("MAX(TRY_CAST(S.SRVID AS INT))");
+    expect(query).toContain("WITH (UPDLOCK, HOLDLOCK)");
+    expect(query).toMatch(/INSERT INTO SERVICES \(\[SRVID\]/);
+    expect(inputs.SRVID.value).toBe(-1);
+  });
+});

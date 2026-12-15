@@ -6,6 +6,7 @@ vi.mock("../../../core/services/ldap.service.js", () => ({
 vi.mock("../../../modules/usersmanager/services.js", () => ({
   getUserByEmail: vi.fn(),
   postLoginStats: vi.fn(),
+  getExternalUserPassword: vi.fn(),
 }));
 vi.mock("../../../modules/declcav/services.js", () => ({
   getCavesPW: vi.fn(),
@@ -63,6 +64,7 @@ describe("core/middlewares/auth.middleware :: loginMiddleware", () => {
     // dans son `finally` : le mock doit renvoyer une Promise (sinon `.catch`
     // sur `undefined` lève une TypeError qui masquerait l'assertion réelle).
     usersmanagerServices.postLoginStats.mockResolvedValue(undefined);
+    usersmanagerServices.getExternalUserPassword.mockResolvedValue(null);
   });
 
   it("lève MISSING_PARAMETERS si email/password absents", async () => {
@@ -158,10 +160,61 @@ describe("core/middlewares/auth.middleware :: loginMiddleware", () => {
   });
 });
 
+describe("core/middlewares/auth.middleware :: loginMiddleware (utilisateur externe / PSWHSH)", () => {
+  const email = "lea.martin@prestataire.fr";
+  const password = "Mdp-Externe-42!";
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    usersmanagerServices.postLoginStats.mockResolvedValue(undefined);
+    usersmanagerServices.getExternalUserPassword.mockResolvedValue({
+      USRID: 7,
+      PSWHSH: await hashPassword(password),
+    });
+    usersmanagerServices.getUserByEmail.mockResolvedValue([
+      buildRawUserRow({ USRID: 7, EMAIL: email, ISEXT: 1, appcode: "TICKETING" }),
+    ]);
+  });
+
+  it("authentifie un externe via USERS.PSWHSH sans appeler le LDAP", async () => {
+    const res = buildRes();
+    const next = vi.fn();
+
+    await authMiddlewares.loginMiddleware(
+      buildReq({ body: { email, password, appcode: "TICKETING" }, ip: "10.0.0.7" }),
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(ldapAuthenticate).not.toHaveBeenCalled();
+    expect(usersmanagerServices.getExternalUserPassword).toHaveBeenCalledWith(email);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(typeof res.json.mock.calls[0][0]).toBe("string");
+  });
+
+  it("mauvais mot de passe : retombe sur le LDAP et renvoie INVALID_CREDENTIALS", async () => {
+    // Pas de fake timers : verifyPassword (Argon2, natif) resterait bloqué
+    // (cf. test cave équivalent) — on accepte le vrai délai anti-bruteforce.
+    ldapAuthenticate.mockResolvedValue(null);
+    const next = vi.fn();
+
+    await authMiddlewares.loginMiddleware(
+      buildReq({ body: { email, password: "mauvais", appcode: "TICKETING" }, ip: "10.0.0.8" }),
+      buildRes(),
+      next,
+    );
+
+    expect(ldapAuthenticate).toHaveBeenCalledOnce();
+    expect(next.mock.calls[0][0].message).toBe("INVALID_CREDENTIALS");
+  });
+});
+
 describe("core/middlewares/auth.middleware :: loginMiddleware (cave / appcode DCLING)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     usersmanagerServices.postLoginStats.mockResolvedValue(undefined);
+    usersmanagerServices.getExternalUserPassword.mockResolvedValue(null);
   });
 
   it("authentifie une cave via CAVE.PASSHSH sans jamais appeler le LDAP", async () => {

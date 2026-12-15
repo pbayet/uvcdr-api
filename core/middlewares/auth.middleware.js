@@ -13,6 +13,7 @@ import {
   getUserById,
   getPermission,
   postLoginStats,
+  getExternalUserPassword,
 } from "../../modules/usersmanager/services.js";
 import { formatUsers } from "../../modules/usersmanager/utils.js";
 import { logger } from "../../config/logger.config.js";
@@ -144,6 +145,13 @@ export function checkPermissions(permissions, appcode) {
  * son tour avec INVALID_CREDENTIALS), pour ne pas distinguer "cave inconnue"
  * de "mauvais mot de passe" côté client.
  *
+ * Cas particulier "utilisateur externe" (USERS.ISEXT) : sans compte AD, il
+ * s'authentifie avec le mot de passe généré par users-manager, vérifié contre
+ * le hash Argon2id de USERS.PSWHSH (cf. getExternalUserPassword). En cas
+ * d'échec, la requête continue vers le LDAP, qui échouera à son tour avec
+ * INVALID_CREDENTIALS : même réponse qu'un mauvais mot de passe AD. Le reste
+ * (utilisateur applicatif, permissions, JWT) est commun aux deux.
+ *
  * Volontairement en POST (et non GET comme en V1.0.0) : les identifiants ne
  * doivent pas circuler dans une query string (logs serveur, historique, etc.).
  */
@@ -188,6 +196,7 @@ export async function loginMiddleware(req, res, next) {
           { PRMNAM: "USER", PRMLVL: 4 },
           appcode,
         );
+        
         const token = jwtUtils.generateJWT(payload);
 
         resetAttempts(email);
@@ -199,19 +208,34 @@ export async function loginMiddleware(req, res, next) {
       }
     }
 
-    const ldapUser = await ldapAuthenticate({
-      SEARCH_BASE: process.env.SEARCH_BASE,
-      searchOptions: {
-        scope: "sub",
-        filter: `(mail=${email})`,
-        attributes: ["dn", "cn", "mail", "sAMAccountName", "userPrincipalName"],
-      },
-      serviceBindDN: process.env.LDAP_DN,
-      serviceBindPassword: process.env.LDAP_PASSWORD,
-      password,
-    });
+    // Utilisateur externe : mot de passe users-manager (USERS.PSWHSH).
+    const externalUser = await getExternalUserPassword(email);
+    const externalAuthenticated = Boolean(
+      externalUser?.PSWHSH &&
+        (await verifyPassword(externalUser.PSWHSH, password)),
+    );
 
-    if (!ldapUser) throw new Error("INVALID_CREDENTIALS");
+    if (!externalAuthenticated) {
+      const ldapUser = await ldapAuthenticate({
+        SEARCH_BASE: process.env.SEARCH_BASE,
+        searchOptions: {
+          scope: "sub",
+          filter: `(mail=${email})`,
+          attributes: [
+            "dn",
+            "cn",
+            "mail",
+            "sAMAccountName",
+            "userPrincipalName",
+          ],
+        },
+        serviceBindDN: process.env.LDAP_DN,
+        serviceBindPassword: process.env.LDAP_PASSWORD,
+        password,
+      });
+
+      if (!ldapUser) throw new Error("INVALID_CREDENTIALS");
+    }
 
     const userResponse = await getUserByEmail(email);
     const formattedUser = await formatUsers(userResponse);

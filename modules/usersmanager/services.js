@@ -3,6 +3,7 @@ import { runQuery } from "../../core/utils/db.utils.js";
 import { truncate } from "../../core/utils/functions.utils.js";
 import { notifyActivityLogged } from "./activityRealtime.js";
 import { logger } from "../../config/logger.config.js";
+import { sendTemplatedMail } from "../../core/services/mail.service.js";
 
 /**
  * Périmètre étendu par rapport à la version initiale de V1.1.0 : les écrans
@@ -919,6 +920,94 @@ export async function upsertUser(
   return result?.recordset?.[0]?.USRID;
 }
 
+/* -------------------------------------------------------------------------- */
+/*                 MOT DE PASSE DES UTILISATEURS EXTERNES (PSWHSH)             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * État « externe » d'un utilisateur existant : ISEXT et présence d'un hash
+ * de mot de passe (USERS.PSWHSH). Le hash lui-même n'est jamais relu ici.
+ * `null` si l'utilisateur n'existe pas.
+ */
+export async function getUserCredentialState(USRID) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SELECT
+      CAST(ISNULL(U.ISEXT, 0) AS BIT) AS ISEXT,
+      CAST(CASE WHEN U.PSWHSH IS NULL OR U.PSWHSH = '' THEN 0 ELSE 1 END AS BIT) AS HASPSW
+    FROM USERS AS U
+    WHERE U.USRID = @USRID
+    `,
+    inputs: { USRID: { type: sql.Int, value: USRID } },
+  });
+
+  const row = result?.recordset?.[0];
+  return row ? { ISEXT: Boolean(row.ISEXT), HASPSW: Boolean(row.HASPSW) } : null;
+}
+
+/**
+ * Hash du mot de passe d'un utilisateur externe actif, pour la connexion
+ * (loginMiddleware) : `null` si l'email ne correspond à aucun externe actif
+ * disposant d'un mot de passe — la connexion passe alors par le LDAP.
+ */
+export async function getExternalUserPassword(EMAIL) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SELECT TOP 1 U.USRID, U.PSWHSH
+    FROM USERS AS U
+    WHERE U.EMAIL = @EMAIL
+      AND U.ISEXT = 1
+      AND U.ACTIVE = 1
+      AND U.PSWHSH IS NOT NULL
+      AND U.PSWHSH <> ''
+    `,
+    inputs: { EMAIL: { type: sql.NVarChar(255), value: EMAIL } },
+  });
+
+  return result?.recordset?.[0] ?? null;
+}
+
+/**
+ * Enregistre (hash Argon2id) ou supprime (`null`) le mot de passe d'un
+ * utilisateur externe.
+ */
+export async function setUserPasswordHash(USRID, PSWHSH, postUSRID) {
+  await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    UPDATE USERS
+      SET PSWHSH = @PSWHSH,
+          UPDDAT = SYSDATETIME(),
+          UPDUSR = @postUSRID
+    WHERE USRID = @USRID
+    `,
+    inputs: {
+      USRID: { type: sql.Int, value: USRID },
+      PSWHSH: { type: sql.NVarChar(255), value: PSWHSH },
+      postUSRID: { type: sql.Int, value: postUSRID },
+    },
+  });
+}
+
+export const EXTERNAL_ACCESS_MAIL_TEMPLATE = "usersmanager/external-access";
+
+/**
+ * Mail personnel portant le mot de passe en clair d'un utilisateur externe :
+ * jamais de copies mails (USRMAILCPY).
+ */
+export async function sendExternalAccessMail({ to, subject, data, from }) {
+  return sendTemplatedMail({
+    template: EXTERNAL_ACCESS_MAIL_TEMPLATE,
+    to,
+    subject,
+    data,
+    from,
+    noMailCopies: true,
+  });
+}
+
 export async function upsertPosition(
   USRID,
   POSID,
@@ -1086,11 +1175,19 @@ export async function upsertApplication(
   return result?.recordset?.[0]?.APPID;
 }
 
+/**
+ * Création / modification d'un service. SERVICES.SRVID n'est pas forcément
+ * IDENTITY selon la base (nvarchar(10) sans IDENTITY dans le schéma de
+ * USERSMANGER.tables.sql) : à la création, s'il n'est pas généré par la base,
+ * le prochain identifiant numérique (MAX + 1) est calculé sous verrou
+ * (UPDLOCK, HOLDLOCK) pour éviter deux créations simultanées avec le même.
+ */
 export async function upsertService(USRID, SRVID, SRVCOD, SRVNAM, SRVDES) {
   const result = await runQuery({
     moduleUrl: import.meta.url,
     query: `
     SET NOCOUNT ON;
+    SET XACT_ABORT ON;
 
     DECLARE @Result TABLE (SRVID INT);
 
@@ -1106,9 +1203,27 @@ export async function upsertService(USRID, SRVID, SRVCOD, SRVNAM, SRVDES) {
 
     IF @@ROWCOUNT = 0
     BEGIN
-      INSERT INTO SERVICES ([SRVCOD],[SRVNAM],[SRVDES],[CREDAT],[UPDDAT],[CREUSR],[UPDUSR])
-      OUTPUT INSERTED.SRVID INTO @Result
-      VALUES (@SRVCOD, @SRVNAM, @SRVDES, SYSDATETIME(), SYSDATETIME(), @USRID, @USRID);
+      IF COLUMNPROPERTY(OBJECT_ID('dbo.SERVICES'), 'SRVID', 'IsIdentity') = 1
+      BEGIN
+        INSERT INTO SERVICES ([SRVCOD],[SRVNAM],[SRVDES],[CREDAT],[UPDDAT],[CREUSR],[UPDUSR])
+        OUTPUT INSERTED.SRVID INTO @Result
+        VALUES (@SRVCOD, @SRVNAM, @SRVDES, SYSDATETIME(), SYSDATETIME(), @USRID, @USRID);
+      END
+      ELSE
+      BEGIN
+        BEGIN TRANSACTION;
+
+        DECLARE @NewSRVID INT = (
+          SELECT ISNULL(MAX(TRY_CAST(S.SRVID AS INT)), 0) + 1
+          FROM SERVICES AS S WITH (UPDLOCK, HOLDLOCK)
+        );
+
+        INSERT INTO SERVICES ([SRVID],[SRVCOD],[SRVNAM],[SRVDES],[CREDAT],[UPDDAT],[CREUSR],[UPDUSR])
+        OUTPUT INSERTED.SRVID INTO @Result
+        VALUES (@NewSRVID, @SRVCOD, @SRVNAM, @SRVDES, SYSDATETIME(), SYSDATETIME(), @USRID, @USRID);
+
+        COMMIT TRANSACTION;
+      END;
     END;
 
     SELECT SRVID FROM @Result;

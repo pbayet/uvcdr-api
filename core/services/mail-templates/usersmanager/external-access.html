@@ -1,0 +1,80 @@
+<!--
+  Template : usersmanager/external-access
+  Usage : identifiants d'un utilisateur externe à l'UVCDR (sans compte AD),
+  envoyés par users-manager quand son mot de passe (USERS.PSWHSH) est généré :
+  création d'un utilisateur externe ou passage d'un utilisateur en externe.
+  Mail personnel : envoyé sans copies mails (noMailCopies).
+
+  Données :
+    - APP_NAME (optionnel)
+    - TITLE (requis)
+    - FULLNAME (requis)             : prénom et nom du destinataire
+    - MESSAGE (requis)
+    - LOGIN (requis)                : identifiant (email)
+    - TEMP_PASSWORD (requis)        : mot de passe généré, en clair
+    - ACTION_URL / ACTION_LABEL (optionnels) : lien vers le portail
+    - NOTICES_HTML (optionnel)      : voir renderNoticeList() dans mail.service.js
+    - CONTACTS_HTML (optionnel)     : voir renderContactList() dans mail.service.js
+-->
+<div style="font-family: Arial, sans-serif; color: #111111; line-height: 1.6; max-width: 600px; margin: 0 auto; border: 1px solid #d9d9d9; padding: 20px; border-radius: 10px; background-color: #ffffff;">
+  {{#if APP_NAME}}
+  <p style="margin: 0 0 10px 0; text-align: center; font-size: 0.75em; letter-spacing: 0.06em; text-transform: uppercase; color: #9ca3af; font-weight: bold;">{{APP_NAME}}</p>
+  {{/if}}
+
+  <h2 style="color: #0f766e; font-size: 1.5em; text-align: center; margin: 0 0 14px 0;">{{TITLE}}</h2>
+
+  <p style="font-size: 1em; margin: 0 0 12px 0;">Bonjour {{FULLNAME}},</p>
+
+  <p style="font-size: 1em; margin: 0 0 18px 0; white-space: pre-line;">{{MESSAGE}}</p>
+
+  {{#if NOTICES_HTML}}
+  <div style="margin: 0 0 18px 0;">
+    {{NOTICES_HTML}}
+  </div>
+  {{/if}}
+
+  <div style="background: #f0fdfa; padding: 16px; border-radius: 8px; border: 1px solid #99f6e4; color: #111111; margin: 0 0 18px 0;">
+    <p style="margin: 0 0 10px 0; font-weight: bold; color: #115e59;">Identifiant</p>
+    <div style="font-family: 'Courier New', Courier, monospace; font-size: 1.05em; padding: 12px; border-radius: 6px; background: #ffffff; border: 1px solid #99f6e4; color: #111111; word-break: break-word;">
+      {{LOGIN}}
+    </div>
+    <p style="margin: 14px 0 10px 0; font-weight: bold; color: #115e59;">Mot de passe</p>
+    <div style="font-family: 'Courier New', Courier, monospace; font-size: 1.05em; padding: 12px; border-radius: 6px; background: #ffffff; border: 1px solid #99f6e4; color: #111111; word-break: break-all;">
+      {{TEMP_PASSWORD}}
+    </div>
+  </div>
+
+  {{#if ACTION_URL}}
+  <p style="margin: 0 0 18px 0; text-align: center;">
+    <a
+      href="{{ACTION_URL}}"
+      style="display: inline-block; background-color: #0f766e; color: #ffffff; text-decoration: none; padding: 12px 20px; border-radius: 8px; font-weight: bold; border: 1px solid #115e59;"
+      target="_blank"
+      rel="noopener"
+      >{{ACTION_LABEL}}</a
+    >
+  </p>
+  {{/if}}
+
+  <p style="margin: 0 0 18px 0; color: #dc3545; font-size: 0.95em;">
+    <strong>Important :</strong> ces identifiants sont personnels, ne les partagez jamais. Conservez ce mot de passe en lieu sûr et supprimez ce message une fois celui-ci noté.
+  </p>
+
+  {{#if CONTACTS_HTML}}
+  <div style="background: #ffffff; border: 1px solid #e3e3e3; border-radius: 8px; padding: 14px; margin: 0 0 18px 0; color: #111111;">
+    <p style="margin: 0 0 8px 0; font-weight: bold;">Besoin d'aide ?</p>
+    <p style="margin: 0 0 8px 0;">Vous pouvez contacter :</p>
+    <ul style="margin: 0; padding-left: 18px;">
+      {{CONTACTS_HTML}}
+    </ul>
+  </div>
+  {{/if}}
+
+  <p style="font-size: 1em; margin: 0 0 6px 0;">Cordialement,</p>
+
+  <hr style="border: none; border-top: 1px solid #d9d9d9; margin: 18px 0;" />
+
+  <p style="font-size: 0.9em; color: #555555; text-align: center; margin: 0;">
+    Ce message a été généré automatiquement. Veuillez ne pas y répondre.
+  </p>
+</div>
