@@ -162,22 +162,27 @@ export function isStrongPassword(password) {
   );
 }
 
-/** Validité d'un lien émis après connexion avec un mot de passe temporaire sans date d'expiration. */
-const LOGIN_LINK_TTL_MS = 60 * 60 * 1000;
+/**
+ * Validité d'un lien émis par la connexion : il dispense de ressaisir le mot
+ * de passe temporaire, il doit donc rester court.
+ */
+const LOGIN_LINK_TTL_MS = 15 * 60 * 1000;
 
 /**
- * Lien de changement de mot de passe pour un externe dont le mot de passe
- * temporaire vient d'être vérifié (loginMiddleware) : expire avec le mot de
- * passe temporaire, ou dans 1 h s'il n'a pas de date d'expiration.
+ * Lien de changement de mot de passe (mode "login") pour un externe dont le
+ * mot de passe temporaire vient d'être vérifié (loginMiddleware) : 15 min,
+ * sans dépasser l'expiration du mot de passe temporaire.
  */
 function buildLoginPasswordLink(externalUser) {
-  const expiresAt = externalUser.PSWEXP
-    ? new Date(externalUser.PSWEXP)
-    : new Date(Date.now() + LOGIN_LINK_TTL_MS);
+  const ttlEnd = Date.now() + LOGIN_LINK_TTL_MS;
+  const pswEnd = externalUser.PSWEXP
+    ? new Date(externalUser.PSWEXP).getTime()
+    : Infinity;
   return createPasswordLinkToken({
     USRID: externalUser.USRID,
     PSWHSH: externalUser.PSWHSH,
-    expiresAt,
+    expiresAt: new Date(Math.min(ttlEnd, pswEnd)),
+    mode: "login",
   });
 }
 
@@ -214,6 +219,9 @@ export async function checkPasswordLinkMiddleware(req, res, next) {
       EMAIL: user.EMAIL,
       FULLNAME: [user.FSTNAM, user.LSTNAM].filter(Boolean).join(" "),
       EXPIRES: link.expiresAt.toISOString(),
+      // Lien du mail : la page affiche aussi le champ « mot de passe
+      // temporaire ». Lien émis par la connexion : déjà vérifié.
+      REQUIRES_CURRENT_PASSWORD: link.mode === "mail",
     });
   } catch (err) {
     next(err);
@@ -221,23 +229,43 @@ export async function checkPasswordLinkMiddleware(req, res, next) {
 }
 
 /**
- * POST /auth/password { token, newPassword } — public (pas de token de
- * session : l'utilisateur ne peut pas se connecter avec un mot de passe
- * temporaire), protégé par authLimiter.
+ * POST /auth/password { token, password?, newPassword } — public (pas de
+ * token de session : l'utilisateur ne peut pas se connecter avec un mot de
+ * passe temporaire), protégé par authLimiter.
  *
  * L'utilisateur EXTERNE visé par le lien (cf. core/utils/passwordLink.utils.js)
  * remplace son mot de passe par un mot de passe de son choix : PSWTMP = 0,
- * PSWEXP = NULL. Le hash change, ce qui invalide le lien utilisé et tous ceux
- * émis avant (usage unique). Les comptes AD changent leur mot de passe sur
- * leur PC, pas ici.
+ * PSWEXP = NULL. Lien du mail (mode "mail") : `password` (mot de passe
+ * temporaire / actuel) est obligatoire et vérifié, avec l'anti-bruteforce du
+ * login par utilisateur. Lien émis par la connexion (mode "login") : déjà
+ * vérifié, non redemandé. Le hash change, ce qui invalide le lien utilisé et
+ * tous ceux émis avant (usage unique). Les comptes AD changent leur mot de
+ * passe sur leur PC, pas ici.
  */
 export async function changeExternalPasswordMiddleware(req, res, next) {
+  const ip = req.ip || req.headers["x-forwarded-for"] || "unknown";
+  let attemptKey = null;
+
   try {
-    const { token, newPassword } = (await requestUtils.getRequestParams(req))
-      .params;
+    const { token, password, newPassword } = (
+      await requestUtils.getRequestParams(req)
+    ).params;
     if (!newPassword) throw new Error("MISSING_PARAMETERS");
 
-    const { user } = await resolvePasswordLink(token);
+    const { link, user } = await resolvePasswordLink(token);
+
+    if (link.mode === "mail") {
+      if (!password) throw new Error("MISSING_PARAMETERS");
+      attemptKey = `password-link:${user.USRID}`;
+      checkBruteForce(attemptKey);
+      checkBruteForce(ip);
+
+      if (!(await verifyPassword(user.PSWHSH, password))) {
+        throw new Error("WRONG_CURRENT_PASSWORD");
+      }
+      resetAttempts(attemptKey);
+      resetAttempts(ip);
+    }
 
     if (!isStrongPassword(newPassword)) throw new Error("PASSWORD_TOO_WEAK");
     if (await verifyPassword(user.PSWHSH, newPassword)) {
@@ -247,10 +275,15 @@ export async function changeExternalPasswordMiddleware(req, res, next) {
     await setUserPasswordHash(user.USRID, await hashPassword(newPassword), null);
 
     logger.info(
-      `[PASSWORD_CHANGE] Mot de passe externe changé (USRID=${user.USRID}).`,
+      `[PASSWORD_CHANGE] Mot de passe externe changé (USRID=${user.USRID}, lien ${link.mode}).`,
     );
     res.status(200).json(true);
   } catch (err) {
+    if (attemptKey && err?.message === "WRONG_CURRENT_PASSWORD") {
+      await randomDelay();
+      registerFailedAttempt(attemptKey);
+      registerFailedAttempt(ip);
+    }
     next(err);
   }
 }

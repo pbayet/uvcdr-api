@@ -196,6 +196,7 @@ describe("modules/usersmanager/controllers :: upsertUser (mot de passe externe)"
     expect(mail.data.ACTION_URL.startsWith(prefix)).toBe(true);
     const link = verifyPasswordLinkToken(decodeURIComponent(mail.data.ACTION_URL.slice(prefix.length)));
     expect(link.USRID).toBe(7);
+    expect(link.mode).toBe("mail"); // la page demandera le mot de passe temporaire
     expect(matchesCurrentPassword(link, hash)).toBe(true);
     expect(mail.data.NOTICES_HTML).toContain("temporaire");
     expect(JSON.stringify(result)).not.toContain(mail.data.TEMP_PASSWORD);

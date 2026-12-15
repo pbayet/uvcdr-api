@@ -237,11 +237,12 @@ describe("core/middlewares/auth.middleware :: mot de passe externe temporaire", 
     PSWEXP: expiresInMs == null ? null : new Date(Date.now() + expiresInMs),
   });
 
-  const linkFor = (user, expiresInMs = 3_600_000) =>
+  const linkFor = (user, expiresInMs = 3_600_000, mode = "mail") =>
     createPasswordLinkToken({
       USRID: user.USRID,
       PSWHSH: user.PSWHSH,
       expiresAt: new Date(Date.now() + expiresInMs),
+      mode,
     });
 
   it("login avec le mot de passe temporaire : PASSWORD_CHANGE_REQUIRED + lien, sans session", async () => {
@@ -260,11 +261,14 @@ describe("core/middlewares/auth.middleware :: mot de passe externe temporaire", 
     expect(err.message).toBe("PASSWORD_CHANGE_REQUIRED");
     expect(res.json).not.toHaveBeenCalled();
     expect(ldapAuthenticate).not.toHaveBeenCalled();
-    // Le lien vise cet utilisateur et ce mot de passe, et expire avec lui.
+    // Lien "login" (mot de passe temporaire déjà vérifié) pour cet
+    // utilisateur et ce mot de passe, valable 15 min au plus.
     const link = verifyPasswordLinkToken(err.data.token);
     expect(link.USRID).toBe(9);
+    expect(link.mode).toBe("login");
     expect(matchesCurrentPassword(link, hash)).toBe(true);
-    expect(Math.abs(link.expiresAt.getTime() - user.PSWEXP.getTime())).toBeLessThan(1000);
+    expect(link.expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(15 * 60_000);
+    expect(link.expiresAt.getTime() - Date.now()).toBeGreaterThan(14 * 60_000);
   });
 
   it("login avec un mot de passe temporaire expiré : TEMP_PASSWORD_EXPIRED, sans lien", async () => {
@@ -295,7 +299,11 @@ describe("core/middlewares/auth.middleware :: mot de passe externe temporaire", 
 
     expect(next).not.toHaveBeenCalled();
     expect(usersmanagerServices.getActiveExternalUser).toHaveBeenCalledWith(9);
-    expect(res.json.mock.calls[0][0]).toMatchObject({ EMAIL: email, FULLNAME: "Temp User" });
+    expect(res.json.mock.calls[0][0]).toMatchObject({
+      EMAIL: email,
+      FULLNAME: "Temp User",
+      REQUIRES_CURRENT_PASSWORD: true,
+    });
   });
 
   it("lien émis pour un ancien mot de passe (changé ou réinitialisé) : INVALID_PASSWORD_LINK", async () => {
@@ -333,14 +341,62 @@ describe("core/middlewares/auth.middleware :: mot de passe externe temporaire", 
     expect(next.mock.calls[0][0].message).toBe("INVALID_PASSWORD_LINK");
   });
 
-  it("changement par lien : enregistre le nouveau mot de passe (non temporaire)", async () => {
+  it("lien du mail : exige le mot de passe temporaire", async () => {
+    const user = tempUser(3_600_000);
+    usersmanagerServices.getActiveExternalUser.mockResolvedValue(user);
+    const next = vi.fn();
+
+    await authMiddlewares.changeExternalPasswordMiddleware(
+      buildReq({ body: { token: linkFor(user), newPassword: "MonNouveauMdp2026" }, ip: "10.0.2.1" }),
+      buildRes(),
+      next,
+    );
+
+    expect(next.mock.calls[0][0].message).toBe("MISSING_PARAMETERS");
+    expect(usersmanagerServices.setUserPasswordHash).not.toHaveBeenCalled();
+  });
+
+  it("lien du mail : mauvais mot de passe temporaire → WRONG_CURRENT_PASSWORD", async () => {
+    const user = tempUser(3_600_000);
+    usersmanagerServices.getActiveExternalUser.mockResolvedValue(user);
+    const next = vi.fn();
+
+    await authMiddlewares.changeExternalPasswordMiddleware(
+      buildReq({
+        body: { token: linkFor(user), password: "mauvais", newPassword: "MonNouveauMdp2026" },
+        ip: "10.0.2.2",
+      }),
+      buildRes(),
+      next,
+    );
+
+    expect(next.mock.calls[0][0].message).toBe("WRONG_CURRENT_PASSWORD");
+    expect(usersmanagerServices.setUserPasswordHash).not.toHaveBeenCalled();
+  });
+
+  it("lien du mail + bon mot de passe temporaire : enregistre le nouveau", async () => {
+    const user = tempUser(3_600_000);
+    usersmanagerServices.getActiveExternalUser.mockResolvedValue(user);
+    const next = vi.fn();
+
+    await authMiddlewares.changeExternalPasswordMiddleware(
+      buildReq({ body: { token: linkFor(user), password, newPassword: "MonNouveauMdp2026" }, ip: "10.0.2.3" }),
+      buildRes(),
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(usersmanagerServices.setUserPasswordHash).toHaveBeenCalledOnce();
+  });
+
+  it("lien de connexion : pas de mot de passe temporaire à ressaisir", async () => {
     const user = tempUser(3_600_000);
     usersmanagerServices.getActiveExternalUser.mockResolvedValue(user);
     const res = buildRes();
     const next = vi.fn();
 
     await authMiddlewares.changeExternalPasswordMiddleware(
-      buildReq({ body: { token: linkFor(user), newPassword: "MonNouveauMdp2026" } }),
+      buildReq({ body: { token: linkFor(user, 600_000, "login"), newPassword: "MonNouveauMdp2026" } }),
       res,
       next,
     );
@@ -361,7 +417,7 @@ describe("core/middlewares/auth.middleware :: mot de passe externe temporaire", 
     for (const newPassword of ["court", "toutenminuscule2026", "SANSCHIFFRESici"]) {
       const next = vi.fn();
       await authMiddlewares.changeExternalPasswordMiddleware(
-        buildReq({ body: { token: linkFor(user), newPassword } }),
+        buildReq({ body: { token: linkFor(user, 600_000, "login"), newPassword } }),
         buildRes(),
         next,
       );
@@ -377,7 +433,7 @@ describe("core/middlewares/auth.middleware :: mot de passe externe temporaire", 
     const next = vi.fn();
 
     await authMiddlewares.changeExternalPasswordMiddleware(
-      buildReq({ body: { token: linkFor(user), newPassword: current } }),
+      buildReq({ body: { token: linkFor(user, 600_000, "login"), newPassword: current } }),
       buildRes(),
       next,
     );

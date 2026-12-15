@@ -159,6 +159,21 @@ export const ERROR_REGISTRY = {
     HTTP_RESPONSE_CODE: 410,
   },
 
+  // Lien du mail : mot de passe temporaire saisi sur la page incorrect.
+  // 400 et non 401 : les fronts déconnectent/redirigent sur 401/403.
+  WRONG_CURRENT_PASSWORD: {
+    CODE: 1117,
+    MESSAGE: {
+      en: "Incorrect temporary password",
+      fr: "Mot de passe temporaire incorrect",
+    },
+    DESCRIPTION: {
+      en: "The temporary password does not match the one sent by email.",
+      fr: "Le mot de passe temporaire ne correspond pas à celui reçu par email.",
+    },
+    HTTP_RESPONSE_CODE: 400,
+  },
+
   PASSWORD_TOO_WEAK: {
     CODE: 1114,
     MESSAGE: { en: "Password too weak", fr: "Mot de passe trop faible" },

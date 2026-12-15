@@ -9,7 +9,12 @@ import crypto from "node:crypto";
  * Le jeton est un JWT signé (HS256) qui porte :
  *   - sub : USRID de l'utilisateur concerné ;
  *   - pwh : empreinte du hash du mot de passe EN COURS (USERS.PSWHSH) ;
- *   - exp : expiration (celle du mot de passe temporaire).
+ *   - mod : origine du lien —
+ *       "mail"  : bouton du mail ; la page demande AUSSI le mot de passe
+ *                 temporaire (le lien seul ne suffit pas) ;
+ *       "login" : émis par la connexion après vérification du mot de passe
+ *                 temporaire ; il n'est pas redemandé. Durée courte ;
+ *   - exp : expiration.
  *
  * L'empreinte rend le lien à usage unique et seul valable : dès que le mot
  * de passe change (choisi par l'utilisateur, ou réinitialisé par un
@@ -42,14 +47,27 @@ export function passwordHashFingerprint(PSWHSH) {
     .slice(0, 22);
 }
 
+export const PASSWORD_LINK_MODES = ["mail", "login"];
+
 /**
  * @param {object} options
  * @param {number} options.USRID
  * @param {string} options.PSWHSH - hash du mot de passe en cours
  * @param {Date} options.expiresAt
+ * @param {"mail"|"login"} [options.mode] - défaut "mail"
  */
-export function createPasswordLinkToken({ USRID, PSWHSH, expiresAt }) {
-  if (!USRID || !PSWHSH || !(expiresAt instanceof Date)) {
+export function createPasswordLinkToken({
+  USRID,
+  PSWHSH,
+  expiresAt,
+  mode = "mail",
+}) {
+  if (
+    !USRID ||
+    !PSWHSH ||
+    !(expiresAt instanceof Date) ||
+    !PASSWORD_LINK_MODES.includes(mode)
+  ) {
     throw new Error("PASSWORD_LINK_INVALID_ARGS");
   }
 
@@ -57,6 +75,7 @@ export function createPasswordLinkToken({ USRID, PSWHSH, expiresAt }) {
     {
       sub: String(USRID),
       pwh: passwordHashFingerprint(PSWHSH),
+      mod: mode,
       exp: Math.floor(expiresAt.getTime() / 1000),
     },
     getSigningKey(),
@@ -65,7 +84,8 @@ export function createPasswordLinkToken({ USRID, PSWHSH, expiresAt }) {
 }
 
 /**
- * Vérifie signature, audience et expiration. Retourne { USRID, pwh, expiresAt }
+ * Vérifie signature, audience et expiration. Retourne
+ * { USRID, pwh, mode, expiresAt } — mode "mail" par défaut (le plus strict)
  * ou lève INVALID_PASSWORD_LINK. La correspondance avec le mot de passe en
  * cours (pwh) est vérifiée par l'appelant, qui relit PSWHSH en base.
  */
@@ -82,6 +102,7 @@ export function verifyPasswordLinkToken(token) {
     return {
       USRID,
       pwh: decoded.pwh,
+      mode: decoded.mod === "login" ? "login" : "mail",
       expiresAt: new Date(decoded.exp * 1000),
     };
   } catch {
