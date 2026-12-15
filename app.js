@@ -240,6 +240,13 @@ process.on("unhandledRejection", (reason) => {
     authMiddlewares.loginMiddleware,
   );
 
+  // Utilisateur externe : remplace son mot de passe (temporaire) par le sien.
+  app.post(
+    `/${process.env.API_BASE_ROUTE}/auth/password`,
+    authLimiter,
+    authMiddlewares.changeExternalPasswordMiddleware,
+  );
+
   // Connexion au compte d'un autre utilisateur avec la permission choisie,
   // réservée aux comptes ayant le statut Développeur (permissionLevel 1).
   app.get(

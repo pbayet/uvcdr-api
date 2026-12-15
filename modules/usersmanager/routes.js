@@ -45,6 +45,19 @@ router.post(
   },
 );
 
+// Nouveau mot de passe temporaire pour un utilisateur externe (gestionnaires).
+router.post(
+  "/password/reset",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.resetExternalUserPassword(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 router.get(
   "/user",
   authMiddlewares.authVerifyMiddleware,

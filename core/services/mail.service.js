@@ -481,7 +481,8 @@ async function serializeAttachment(att) {
   }
 
   return {
-    filename: att.filename || (att.path ? path.basename(att.path) : "piece-jointe"),
+    filename:
+      att.filename || (att.path ? path.basename(att.path) : "piece-jointe"),
     content: content.toString("base64"),
     contentType: att.contentType,
     cid: att.cid,

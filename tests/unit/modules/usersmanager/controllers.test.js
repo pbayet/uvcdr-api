@@ -169,20 +169,30 @@ describe("modules/usersmanager/controllers :: upsertUser (mot de passe externe)"
     process.env.BASE_RECIPIENT_EMAIL = "dev@test.com";
   });
 
-  it("création d'un externe : génère un hash Argon2id et envoie le mot de passe par mail", async () => {
+  it("création d'un externe : envoie un mot de passe TEMPORAIRE puis enregistre son hash", async () => {
+    process.env.DOMAIN = "https://apps.test";
+    const before = Date.now();
     const result = await controllers.upsertUser(buildReq({ body: { ...base, ISEXT: true } }));
 
     expect(services.getUserCredentialState).not.toHaveBeenCalled();
     expect(services.setUserPasswordHash).toHaveBeenCalledOnce();
-    const [usrid, hash] = services.setUserPasswordHash.mock.calls[0];
+    const [usrid, hash, postUSRID, options] = services.setUserPasswordHash.mock.calls[0];
     expect(usrid).toBe(7);
     expect(hash).toMatch(/^\$argon2id\$/);
+    expect(postUSRID).toBe(1);
+    // Expire par défaut 7 jours plus tard.
+    const days = (options.expiresAt.getTime() - before) / 86_400_000;
+    expect(days).toBeGreaterThan(6.99);
+    expect(days).toBeLessThan(7.01);
 
     const mail = services.sendExternalAccessMail.mock.calls[0][0];
     expect(mail.data.LOGIN).toBe(base.EMAIL);
     expect(mail.data.TEMP_PASSWORD).toHaveLength(12);
+    expect(mail.data.ACTION_URL).toBe("https://apps.test/login/password");
+    expect(mail.data.NOTICES_HTML).toContain("temporaire");
     expect(JSON.stringify(result)).not.toContain(mail.data.TEMP_PASSWORD);
-    expect(result.PASSWORD).toEqual({ status: "GENERATED", email: base.EMAIL });
+    expect(result.PASSWORD).toMatchObject({ status: "GENERATED", email: base.EMAIL });
+    expect(result.PASSWORD.expiresAt).toBe(options.expiresAt.toISOString());
   });
 
   it("passage interne → externe : génère le mot de passe", async () => {
@@ -214,12 +224,61 @@ describe("modules/usersmanager/controllers :: upsertUser (mot de passe externe)"
     expect(result.PASSWORD.status).toBe("REMOVED");
   });
 
-  it("échec du mail : le hash est retiré pour retenter au prochain enregistrement", async () => {
+  it("échec du mail : rien n'est enregistré, le prochain enregistrement retentera", async () => {
     services.sendExternalAccessMail.mockRejectedValue(new Error("SMTP down"));
     const result = await controllers.upsertUser(buildReq({ body: { ...base, ISEXT: true } }));
 
-    expect(services.setUserPasswordHash).toHaveBeenCalledTimes(2);
-    expect(services.setUserPasswordHash.mock.calls[1]).toEqual([7, null, 1]);
+    expect(services.setUserPasswordHash).not.toHaveBeenCalled();
+    expect(result.PASSWORD.status).toBe("MAIL_FAILED");
+  });
+});
+
+describe("modules/usersmanager/controllers :: resetExternalUserPassword", () => {
+  const manager = { data: { id: 1 }, permissionLevel: 1 };
+  const external = { USRID: 7, EMAIL: "lea.martin@ext.com", FSTNAM: "Léa", LSTNAM: "Martin" };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    services.getActiveExternalUser.mockResolvedValue(external);
+    services.setUserPasswordHash.mockResolvedValue(undefined);
+    services.sendExternalAccessMail.mockResolvedValue({ messageId: "x" });
+    process.env.BASE_RECIPIENT_EMAIL = "dev@test.com";
+  });
+
+  it("refuse un non-gestionnaire", async () => {
+    const req = buildReq({ payload: { data: { id: 2 }, permissionLevel: 4, permission: "USER" }, body: { USRID: 7 } });
+    await expect(controllers.resetExternalUserPassword(req)).rejects.toThrow("ACCESS_DENIED_WO_LOGOUT");
+    expect(services.sendExternalAccessMail).not.toHaveBeenCalled();
+  });
+
+  it("DATA_NOT_FOUND si l'utilisateur n'est pas un externe actif", async () => {
+    services.getActiveExternalUser.mockResolvedValue(null);
+    await expect(
+      controllers.resetExternalUserPassword(buildReq({ payload: manager, body: { USRID: 7 } })),
+    ).rejects.toThrow("DATA_NOT_FOUND");
+  });
+
+  it("envoie un nouveau mot de passe temporaire (mail de réinitialisation)", async () => {
+    const result = await controllers.resetExternalUserPassword(
+      buildReq({ payload: manager, body: { USRID: 7 } }),
+    );
+
+    const mail = services.sendExternalAccessMail.mock.calls[0][0];
+    expect(mail.to).toBe("dev@test.com"); // hors production
+    expect(mail.subject).toContain("Réinitialisation");
+    const [usrid, hash, postUSRID, options] = services.setUserPasswordHash.mock.calls[0];
+    expect([usrid, postUSRID]).toEqual([7, 1]);
+    expect(hash).toMatch(/^\$argon2id\$/);
+    expect(options.expiresAt).toBeInstanceOf(Date);
+    expect(result).toMatchObject({ USRID: 7, PASSWORD: { status: "GENERATED" } });
+  });
+
+  it("échec du mail : l'ancien mot de passe est conservé", async () => {
+    services.sendExternalAccessMail.mockRejectedValue(new Error("SMTP down"));
+    const result = await controllers.resetExternalUserPassword(
+      buildReq({ payload: manager, body: { USRID: 7 } }),
+    );
+    expect(services.setUserPasswordHash).not.toHaveBeenCalled();
     expect(result.PASSWORD.status).toBe("MAIL_FAILED");
   });
 });

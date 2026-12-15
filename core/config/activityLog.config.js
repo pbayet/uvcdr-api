@@ -214,6 +214,12 @@ export const ROUTES_TO_SAVE_IN_BASE = [
   },
   {
     method: "POST",
+    route: "/api/usersmanager/password/reset",
+    appcode: "USRMAN",
+    comment: "Réinitialisation du mot de passe d'un utilisateur externe",
+  },
+  {
+    method: "POST",
     route: "/api/usersmanager/application",
     appcode: "USRMAN",
     comment: "Création/modification d'une application",

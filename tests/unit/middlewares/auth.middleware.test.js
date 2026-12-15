@@ -7,6 +7,7 @@ vi.mock("../../../modules/usersmanager/services.js", () => ({
   getUserByEmail: vi.fn(),
   postLoginStats: vi.fn(),
   getExternalUserPassword: vi.fn(),
+  setUserPasswordHash: vi.fn(),
 }));
 vi.mock("../../../modules/declcav/services.js", () => ({
   getCavesPW: vi.fn(),
@@ -207,6 +208,117 @@ describe("core/middlewares/auth.middleware :: loginMiddleware (utilisateur exter
 
     expect(ldapAuthenticate).toHaveBeenCalledOnce();
     expect(next.mock.calls[0][0].message).toBe("INVALID_CREDENTIALS");
+  });
+});
+
+describe("core/middlewares/auth.middleware :: mot de passe externe temporaire", () => {
+  const email = "temp.user@prestataire.fr";
+  const password = "Temp-Mdp-123";
+  let hash;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    usersmanagerServices.postLoginStats.mockResolvedValue(undefined);
+    usersmanagerServices.setUserPasswordHash.mockResolvedValue(undefined);
+    hash ??= await hashPassword(password);
+  });
+
+  const tempUser = (expiresInMs) => ({
+    USRID: 9,
+    PSWHSH: hash,
+    PSWTMP: true,
+    PSWEXP: expiresInMs == null ? null : new Date(Date.now() + expiresInMs),
+  });
+
+  it("login avec le mot de passe temporaire : PASSWORD_CHANGE_REQUIRED, sans token", async () => {
+    usersmanagerServices.getExternalUserPassword.mockResolvedValue(tempUser(3_600_000));
+    const res = buildRes();
+    const next = vi.fn();
+
+    await authMiddlewares.loginMiddleware(
+      buildReq({ body: { email, password, appcode: "TICKETING" }, ip: "10.0.1.1" }),
+      res,
+      next,
+    );
+
+    expect(next.mock.calls[0][0].message).toBe("PASSWORD_CHANGE_REQUIRED");
+    expect(res.json).not.toHaveBeenCalled();
+    expect(ldapAuthenticate).not.toHaveBeenCalled();
+  });
+
+  it("login avec un mot de passe temporaire expiré : TEMP_PASSWORD_EXPIRED", async () => {
+    usersmanagerServices.getExternalUserPassword.mockResolvedValue(tempUser(-1000));
+    const next = vi.fn();
+
+    await authMiddlewares.loginMiddleware(
+      buildReq({ body: { email, password, appcode: "TICKETING" }, ip: "10.0.1.2" }),
+      buildRes(),
+      next,
+    );
+
+    expect(next.mock.calls[0][0].message).toBe("TEMP_PASSWORD_EXPIRED");
+  });
+
+  it("changement : enregistre le nouveau mot de passe (non temporaire)", async () => {
+    usersmanagerServices.getExternalUserPassword.mockResolvedValue(tempUser(3_600_000));
+    const res = buildRes();
+    const next = vi.fn();
+
+    await authMiddlewares.changeExternalPasswordMiddleware(
+      buildReq({ body: { email, password, newPassword: "MonNouveauMdp2026" }, ip: "10.0.1.3" }),
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    const [usrid, newHash, postUSRID, options] = usersmanagerServices.setUserPasswordHash.mock.calls[0];
+    expect(usrid).toBe(9);
+    expect(newHash).toMatch(/^\$argon2id\$/);
+    expect(postUSRID).toBeNull();
+    expect(options).toBeUndefined(); // pas d'expiresAt → PSWTMP = 0
+  });
+
+  it("changement : mot de passe trop faible refusé", async () => {
+    usersmanagerServices.getExternalUserPassword.mockResolvedValue(tempUser(3_600_000));
+    const next = vi.fn();
+
+    await authMiddlewares.changeExternalPasswordMiddleware(
+      buildReq({ body: { email, password, newPassword: "court" }, ip: "10.0.1.4" }),
+      buildRes(),
+      next,
+    );
+
+    expect(next.mock.calls[0][0].message).toBe("PASSWORD_TOO_WEAK");
+    expect(usersmanagerServices.setUserPasswordHash).not.toHaveBeenCalled();
+  });
+
+  it("changement : temporaire expiré refusé", async () => {
+    usersmanagerServices.getExternalUserPassword.mockResolvedValue(tempUser(-1000));
+    const next = vi.fn();
+
+    await authMiddlewares.changeExternalPasswordMiddleware(
+      buildReq({ body: { email, password, newPassword: "MonNouveauMdp2026" }, ip: "10.0.1.5" }),
+      buildRes(),
+      next,
+    );
+
+    expect(next.mock.calls[0][0].message).toBe("TEMP_PASSWORD_EXPIRED");
+    expect(usersmanagerServices.setUserPasswordHash).not.toHaveBeenCalled();
+  });
+
+  it("changement : mauvais mot de passe actuel → INVALID_CREDENTIALS", async () => {
+    usersmanagerServices.getExternalUserPassword.mockResolvedValue(tempUser(3_600_000));
+    const next = vi.fn();
+
+    await authMiddlewares.changeExternalPasswordMiddleware(
+      buildReq({ body: { email, password: "mauvais", newPassword: "MonNouveauMdp2026" }, ip: "10.0.1.6" }),
+      buildRes(),
+      next,
+    );
+
+    expect(next.mock.calls[0][0].message).toBe("INVALID_CREDENTIALS");
+    expect(usersmanagerServices.setUserPasswordHash).not.toHaveBeenCalled();
   });
 });
 

@@ -948,14 +948,19 @@ export async function getUserCredentialState(USRID) {
 
 /**
  * Hash du mot de passe d'un utilisateur externe actif, pour la connexion
- * (loginMiddleware) : `null` si l'email ne correspond à aucun externe actif
- * disposant d'un mot de passe — la connexion passe alors par le LDAP.
+ * (loginMiddleware) et le changement de mot de passe : `null` si l'email ne
+ * correspond à aucun externe actif disposant d'un mot de passe — la
+ * connexion passe alors par le LDAP. PSWTMP / PSWEXP : mot de passe
+ * temporaire (généré par l'API) et sa date d'expiration.
  */
 export async function getExternalUserPassword(EMAIL) {
   const result = await runQuery({
     moduleUrl: import.meta.url,
     query: `
-    SELECT TOP 1 U.USRID, U.PSWHSH
+    SELECT TOP 1
+      U.USRID, U.PSWHSH,
+      CAST(ISNULL(U.PSWTMP, 0) AS BIT) AS PSWTMP,
+      U.PSWEXP
     FROM USERS AS U
     WHERE U.EMAIL = @EMAIL
       AND U.ISEXT = 1
@@ -972,23 +977,61 @@ export async function getExternalUserPassword(EMAIL) {
 /**
  * Enregistre (hash Argon2id) ou supprime (`null`) le mot de passe d'un
  * utilisateur externe.
+ *
+ * `options.expiresAt` (Date) : mot de passe TEMPORAIRE généré par l'API
+ * (PSWTMP = 1, expire à cette date). Sans lui : mot de passe choisi par
+ * l'utilisateur (PSWTMP = 0, PSWEXP = NULL). `postUSRID` null = action de
+ * l'utilisateur lui-même (UPDUSR = USRID).
  */
-export async function setUserPasswordHash(USRID, PSWHSH, postUSRID) {
+export async function setUserPasswordHash(
+  USRID,
+  PSWHSH,
+  postUSRID,
+  { expiresAt = null } = {},
+) {
+  const temporary = Boolean(PSWHSH && expiresAt);
+
   await runQuery({
     moduleUrl: import.meta.url,
     query: `
     UPDATE USERS
       SET PSWHSH = @PSWHSH,
+          PSWTMP = @PSWTMP,
+          PSWEXP = @PSWEXP,
           UPDDAT = SYSDATETIME(),
-          UPDUSR = @postUSRID
+          UPDUSR = ISNULL(@postUSRID, @USRID)
     WHERE USRID = @USRID
     `,
     inputs: {
       USRID: { type: sql.Int, value: USRID },
       PSWHSH: { type: sql.NVarChar(255), value: PSWHSH },
-      postUSRID: { type: sql.Int, value: postUSRID },
+      PSWTMP: { type: sql.Bit, value: temporary },
+      PSWEXP: { type: sql.DateTime, value: temporary ? expiresAt : null },
+      postUSRID: { type: sql.Int, value: postUSRID ?? null },
     },
   });
+}
+
+/**
+ * Utilisateur externe actif à qui (ré)envoyer un mot de passe temporaire
+ * (réinitialisation depuis users-manager) : `null` s'il n'existe pas, n'est
+ * pas externe ou est inactif.
+ */
+export async function getActiveExternalUser(USRID) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SELECT TOP 1 U.USRID, U.EMAIL, U.FSTNAM, U.LSTNAM
+    FROM USERS AS U
+    WHERE U.USRID = @USRID
+      AND U.ISEXT = 1
+      AND U.ACTIVE = 1
+      AND NULLIF(LTRIM(RTRIM(U.EMAIL)), '') IS NOT NULL
+    `,
+    inputs: { USRID: { type: sql.Int, value: USRID } },
+  });
+
+  return result?.recordset?.[0] ?? null;
 }
 
 export const EXTERNAL_ACCESS_MAIL_TEMPLATE = "usersmanager/external-access";

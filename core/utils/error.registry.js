@@ -116,6 +116,57 @@ export const ERROR_REGISTRY = {
     HTTP_RESPONSE_CODE: 401,
   },
 
+  // Utilisateur externe dont le mot de passe est encore le mot de passe
+  // TEMPORAIRE généré par l'API (USERS.PSWTMP) : levée par loginMiddleware
+  // APRÈS vérification du mot de passe — le front login renvoie alors vers sa page
+  // /password. 460 (comme ACCESS_DENIED_WO_LOGOUT) : identifiants corrects,
+  // et les fronts déconnectent/redirigent automatiquement sur 401/403.
+  PASSWORD_CHANGE_REQUIRED: {
+    CODE: 1112,
+    MESSAGE: {
+      en: "Password change required",
+      fr: "Changement de mot de passe requis",
+    },
+    DESCRIPTION: {
+      en: "You are using a temporary password: choose your own password to continue.",
+      fr: "Vous utilisez un mot de passe temporaire : choisissez votre propre mot de passe pour continuer.",
+    },
+    HTTP_RESPONSE_CODE: 460,
+  },
+
+  TEMP_PASSWORD_EXPIRED: {
+    CODE: 1113,
+    MESSAGE: {
+      en: "Temporary password expired",
+      fr: "Mot de passe temporaire expiré",
+    },
+    DESCRIPTION: {
+      en: "Your temporary password has expired. Ask your contact at UVCDR to reset it.",
+      fr: "Votre mot de passe temporaire a expiré. Demandez à votre interlocuteur UVCDR de le réinitialiser.",
+    },
+    HTTP_RESPONSE_CODE: 460,
+  },
+
+  PASSWORD_TOO_WEAK: {
+    CODE: 1114,
+    MESSAGE: { en: "Password too weak", fr: "Mot de passe trop faible" },
+    DESCRIPTION: {
+      en: "The password must contain at least 12 characters, including an uppercase letter, a lowercase letter and a digit.",
+      fr: "Le mot de passe doit contenir au moins 12 caractères, dont une majuscule, une minuscule et un chiffre.",
+    },
+    HTTP_RESPONSE_CODE: 400,
+  },
+
+  PASSWORD_REUSED: {
+    CODE: 1115,
+    MESSAGE: { en: "Same password", fr: "Mot de passe identique" },
+    DESCRIPTION: {
+      en: "The new password must be different from the current one.",
+      fr: "Le nouveau mot de passe doit être différent de l'actuel.",
+    },
+    HTTP_RESPONSE_CODE: 400,
+  },
+
   LDAP_CONFIGURATION_ERROR: {
     CODE: 1201,
     MESSAGE: {

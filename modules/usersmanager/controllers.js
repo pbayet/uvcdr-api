@@ -10,6 +10,7 @@ import { utcToParisIso } from "../../core/utils/dates.utils.js";
 import { logger } from "../../config/logger.config.js";
 import { broadcastToAll } from "../../config/websocket/wsManager.js";
 import * as passwordUtils from "../../core/utils/passwords.utils.js";
+import { renderNoticeList } from "../../core/services/mail.service.js";
 
 /**
  * Temps réel (config/websocket/wsManager.js, client @uvcdr/realtime côté
@@ -529,18 +530,116 @@ export async function upsertUser(req) {
 
 const EXTERNAL_PASSWORD_LENGTH = 12;
 
+/** Durée de validité d'un mot de passe temporaire (jours, défaut 7). */
+function getTempPasswordDays() {
+  const days = Number(process.env.EXTERNAL_TEMP_PASSWORD_DAYS);
+  return Number.isFinite(days) && days > 0 ? days : 7;
+}
+
+/**
+ * Page où l'utilisateur externe remplace son mot de passe temporaire (front
+ * login, route /password) : bouton d'action du mail.
+ */
+function getChangePasswordUrl() {
+  if (process.env.EXTERNAL_PASSWORD_URL) return process.env.EXTERNAL_PASSWORD_URL;
+  const base = (process.env.DOMAIN || "").replace(/\/+$/, "");
+  return base ? `${base}/login/password` : "";
+}
+
+function formatParisDateTime(date) {
+  return new Intl.DateTimeFormat("fr-FR", {
+    timeZone: "Europe/Paris",
+    dateStyle: "long",
+    timeStyle: "short",
+  }).format(date);
+}
+
+/**
+ * Génère un mot de passe TEMPORAIRE pour un utilisateur externe, l'envoie
+ * par mail puis enregistre son hash (PSWTMP = 1, PSWEXP = maintenant +
+ * EXTERNAL_TEMP_PASSWORD_DAYS). Le mail part AVANT l'enregistrement : si
+ * l'envoi échoue, rien n'est modifié en base (l'ancien mot de passe, s'il y
+ * en avait un, reste valable) et MAIL_FAILED est renvoyé.
+ *
+ * Hors production, le mail part vers BASE_RECIPIENT_EMAIL (même règle que le
+ * module passwords).
+ *
+ * `reset` : réinitialisation demandée par un gestionnaire (libellés du mail).
+ * Retourne { status: "GENERATED" | "MAIL_FAILED", email, expiresAt? }.
+ */
+async function issueTemporaryPassword({
+  USRID,
+  EMAIL,
+  FSTNAM,
+  LSTNAM,
+  postUSRID,
+  reset = false,
+}) {
+  const password = passwordUtils.generatePassword({
+    length: EXTERNAL_PASSWORD_LENGTH,
+  });
+  const days = getTempPasswordDays();
+  const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+
+  const isProd = process.env.NODE_ENV === "production";
+  const to = isProd ? EMAIL : process.env.BASE_RECIPIENT_EMAIL;
+  const subject = reset
+    ? "Réinitialisation de votre mot de passe UVCDR"
+    : "Vos identifiants d'accès aux applications UVCDR";
+
+  try {
+    if (!to) throw new Error("MISSING_RECIPIENT");
+
+    await services.sendExternalAccessMail({
+      to,
+      subject: isProd ? subject : `[DEV → ${EMAIL}] ${subject}`,
+      data: {
+        APP_NAME: "Applications UVCDR",
+        TITLE: reset
+          ? "Réinitialisation de votre mot de passe"
+          : "Votre accès aux applications UVCDR",
+        FULLNAME: [FSTNAM, LSTNAM].filter(Boolean).join(" "),
+        MESSAGE: reset
+          ? "Votre mot de passe d'accès aux applications de l'Union des Vignerons des Côtes du Rhône a été réinitialisé.\nVoici vos nouveaux identifiants de connexion :"
+          : "Un compte vous a été ouvert sur les applications de l'Union des Vignerons des Côtes du Rhône.\nVoici vos identifiants de connexion :",
+        NOTICES_HTML: renderNoticeList([
+          {
+            type: "warning",
+            label: "Mot de passe temporaire",
+            message: `Ce mot de passe ne permet pas encore d'accéder aux applications : vous devez d'abord choisir votre propre mot de passe avec le bouton ci-dessous. Il expire le ${formatParisDateTime(expiresAt)} (${days} jour${days > 1 ? "s" : ""}).`,
+          },
+        ]),
+        LOGIN: EMAIL,
+        TEMP_PASSWORD: password,
+        ACTION_URL: getChangePasswordUrl(),
+        ACTION_LABEL: "Choisir mon mot de passe",
+      },
+    });
+  } catch (err) {
+    logger.error(
+      `[USERSMANAGER] Envoi du mot de passe externe impossible (USRID=${USRID}) : ${err?.message ?? err}`,
+    );
+    return { status: "MAIL_FAILED", email: EMAIL };
+  }
+
+  const hash = await passwordUtils.hashPassword(password);
+  await services.setUserPasswordHash(USRID, hash, postUSRID, { expiresAt });
+
+  logger.info(
+    `[USERSMANAGER] Mot de passe temporaire externe ${reset ? "réinitialisé" : "généré"} et envoyé (USRID=${USRID}).`,
+  );
+  return { status: "GENERATED", email: EMAIL, expiresAt: expiresAt.toISOString() };
+}
+
 /**
  * Mot de passe des utilisateurs externes (USERS.PSWHSH) — ils n'ont pas de
  * compte LDAP/AD et s'authentifient avec ce mot de passe :
  *   - externe sans mot de passe (création, passage interne → externe, ou
- *     ancien externe jamais équipé) : un mot de passe est généré, son hash
- *     Argon2id enregistré, puis il est envoyé par mail à l'utilisateur. Si
- *     l'envoi échoue, le hash est retiré : le mot de passe n'aurait été
- *     communiqué à personne, et le prochain enregistrement retentera ;
+ *     ancien externe jamais équipé) : un mot de passe TEMPORAIRE est généré
+ *     et envoyé par mail (cf. issueTemporaryPassword). Si l'envoi échoue,
+ *     rien n'est enregistré et le prochain enregistrement retentera ;
  *   - interne avec un mot de passe (passage externe → interne) : le hash est
  *     supprimé (l'utilisateur se connecte de nouveau via l'AD).
- * Hors production, le mail part vers BASE_RECIPIENT_EMAIL (même règle que le
- * module passwords).
  *
  * Retourne { status, email? } avec status parmi
  * "GENERATED" | "MAIL_FAILED" | "REMOVED" | "UNCHANGED".
@@ -563,53 +662,34 @@ async function syncExternalUserPassword({
 
   if (HASPSW) return { status: "UNCHANGED" };
 
-  const password = passwordUtils.generatePassword({
-    length: EXTERNAL_PASSWORD_LENGTH,
-  });
-  const hash = await passwordUtils.hashPassword(password);
-  await services.setUserPasswordHash(USRID, hash, postUSRID);
+  return issueTemporaryPassword({ USRID, EMAIL, FSTNAM, LSTNAM, postUSRID });
+}
 
-  const isProd = process.env.NODE_ENV === "production";
-  const to = isProd ? EMAIL : process.env.BASE_RECIPIENT_EMAIL;
-  const subject = "Vos identifiants d'accès aux applications UVCDR";
+/**
+ * POST /password/reset { USRID } — réservé aux gestionnaires.
+ * Envoie un nouveau mot de passe temporaire à un utilisateur externe actif ;
+ * l'ancien reste valable si l'envoi du mail échoue (MAIL_FAILED).
+ */
+export async function resetExternalUserPassword(req) {
+  assertManager(req);
 
-  try {
-    if (!to) throw new Error("MISSING_RECIPIENT");
-
-    await services.sendExternalAccessMail({
-      to,
-      subject: isProd ? subject : `[DEV → ${EMAIL}] ${subject}`,
-      data: {
-        APP_NAME: "Applications UVCDR",
-        TITLE: "Votre accès aux applications UVCDR",
-        FULLNAME: [FSTNAM, LSTNAM].filter(Boolean).join(" "),
-        MESSAGE:
-          "Un compte vous a été ouvert sur les applications de l'Union des Vignerons des Côtes du Rhône.\nVoici vos identifiants de connexion :",
-        LOGIN: EMAIL,
-        TEMP_PASSWORD: password,
-        ACTION_URL: process.env.ADMIN_DOMAIN || "",
-        ACTION_LABEL: "Accéder aux applications",
-      },
-    });
-  } catch (err) {
-    // Mot de passe communiqué à personne : on ne le garde pas.
-    await services
-      .setUserPasswordHash(USRID, null, postUSRID)
-      .catch((e) =>
-        logger.error(
-          `[USERSMANAGER] Retrait du mot de passe externe impossible (USRID=${USRID}) : ${e?.message ?? e}`,
-        ),
-      );
-    logger.error(
-      `[USERSMANAGER] Envoi du mot de passe externe impossible (USRID=${USRID}) : ${err?.message ?? err}`,
-    );
-    return { status: "MAIL_FAILED", email: EMAIL };
-  }
-
-  logger.info(
-    `[USERSMANAGER] Mot de passe externe généré et envoyé (USRID=${USRID}).`,
+  const { USRID } = v.resetExternalPasswordSchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
   );
-  return { status: "GENERATED", email: EMAIL };
+
+  const user = await services.getActiveExternalUser(USRID);
+  if (!user) throw new Error("DATA_NOT_FOUND");
+
+  const PASSWORD = await issueTemporaryPassword({
+    USRID: user.USRID,
+    EMAIL: user.EMAIL,
+    FSTNAM: user.FSTNAM,
+    LSTNAM: user.LSTNAM,
+    postUSRID: req?.payload?.data?.id,
+    reset: true,
+  });
+
+  return { USRID: user.USRID, PASSWORD };
 }
 
 export async function upsertService(req) {

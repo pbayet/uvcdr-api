@@ -6,7 +6,7 @@ import {
   ldapServiceSearch,
   escapeLdapFilterValue,
 } from "../services/ldap.service.js";
-import { verifyPassword } from "../utils/passwords.utils.js";
+import { verifyPassword, hashPassword } from "../utils/passwords.utils.js";
 
 import {
   getUserByEmail,
@@ -14,6 +14,7 @@ import {
   getPermission,
   postLoginStats,
   getExternalUserPassword,
+  setUserPasswordHash,
 } from "../../modules/usersmanager/services.js";
 import { formatUsers } from "../../modules/usersmanager/utils.js";
 import { logger } from "../../config/logger.config.js";
@@ -129,6 +130,93 @@ export function checkPermissions(permissions, appcode) {
   return appPermission.PERMISSION;
 }
 
+/** Erreurs levées APRÈS vérification réussie d'un mot de passe temporaire. */
+const PASSWORD_STATE_ERRORS = new Set([
+  "PASSWORD_CHANGE_REQUIRED",
+  "TEMP_PASSWORD_EXPIRED",
+]);
+
+function isTempPasswordExpired(externalUser) {
+  if (!externalUser?.PSWTMP || !externalUser.PSWEXP) return false;
+  return new Date(externalUser.PSWEXP).getTime() < Date.now();
+}
+
+/**
+ * Règle des mots de passe choisis par les utilisateurs externes : 12 à 128
+ * caractères, au moins une minuscule, une majuscule et un chiffre.
+ */
+export function isStrongPassword(password) {
+  return (
+    typeof password === "string" &&
+    password.length >= 12 &&
+    password.length <= 128 &&
+    /[a-z]/.test(password) &&
+    /[A-Z]/.test(password) &&
+    /\d/.test(password)
+  );
+}
+
+/**
+ * POST /auth/password { email, password, newPassword } — public (pas de
+ * token : l'utilisateur ne peut pas se connecter avec un mot de passe
+ * temporaire), protégé par authLimiter et l'anti-bruteforce du login.
+ *
+ * Un utilisateur EXTERNE remplace son mot de passe (temporaire non expiré, ou
+ * déjà choisi) par un mot de passe de son choix : PSWTMP = 0, PSWEXP = NULL.
+ * Un email inconnu, interne ou un mauvais mot de passe donnent la même
+ * réponse (INVALID_CREDENTIALS) qu'au login. Les comptes AD changent leur
+ * mot de passe sur leur PC, pas ici.
+ */
+export async function changeExternalPasswordMiddleware(req, res, next) {
+  const { email, password, newPassword } = (
+    await requestUtils.getRequestParams(req)
+  ).params;
+  const ip = req.ip || req.headers["x-forwarded-for"] || "unknown";
+  let credentialsChecked = false;
+
+  try {
+    if (!email || !password || !newPassword) throw new Error("MISSING_PARAMETERS");
+
+    checkBruteForce(email);
+    checkBruteForce(ip);
+
+    const externalUser = await getExternalUserPassword(email);
+    const authenticated = Boolean(
+      externalUser?.PSWHSH &&
+        (await verifyPassword(externalUser.PSWHSH, password)),
+    );
+    if (!authenticated) throw new Error("INVALID_CREDENTIALS");
+
+    credentialsChecked = true;
+    resetAttempts(email);
+    resetAttempts(ip);
+
+    if (isTempPasswordExpired(externalUser)) {
+      throw new Error("TEMP_PASSWORD_EXPIRED");
+    }
+    if (!isStrongPassword(newPassword)) throw new Error("PASSWORD_TOO_WEAK");
+    if (newPassword === password) throw new Error("PASSWORD_REUSED");
+
+    await setUserPasswordHash(
+      externalUser.USRID,
+      await hashPassword(newPassword),
+      null,
+    );
+
+    logger.info(
+      `[PASSWORD_CHANGE] Mot de passe externe changé (USRID=${externalUser.USRID}).`,
+    );
+    res.status(200).json(true);
+  } catch (err) {
+    if (!credentialsChecked && err?.message === "INVALID_CREDENTIALS") {
+      await randomDelay();
+      registerFailedAttempt(email);
+      registerFailedAttempt(ip);
+    }
+    next(err);
+  }
+}
+
 /**
  * POST /auth
  * Authentifie via LDAP, récupère l'utilisateur applicatif, vérifie ses
@@ -215,6 +303,19 @@ export async function loginMiddleware(req, res, next) {
         (await verifyPassword(externalUser.PSWHSH, password)),
     );
 
+    if (externalAuthenticated && externalUser.PSWTMP) {
+      // Mot de passe temporaire (généré par l'API) : correct, mais il ne
+      // donne accès à rien tant que l'utilisateur n'a pas choisi le sien
+      // (POST /auth/password, page /password du front login).
+      resetAttempts(email);
+      resetAttempts(ip);
+      throw new Error(
+        isTempPasswordExpired(externalUser)
+          ? "TEMP_PASSWORD_EXPIRED"
+          : "PASSWORD_CHANGE_REQUIRED",
+      );
+    }
+
     if (!externalAuthenticated) {
       const ldapUser = await ldapAuthenticate({
         SEARCH_BASE: process.env.SEARCH_BASE,
@@ -258,10 +359,13 @@ export async function loginMiddleware(req, res, next) {
     res.status(200).json(token);
   } catch (err) {
     connexionSuccessful = false;
-    await randomDelay();
 
-    if (email) registerFailedAttempt(email);
-    if (req?.ip) registerFailedAttempt(req.ip);
+    // Identifiants corrects (mot de passe temporaire) : pas d'échec compté.
+    if (!PASSWORD_STATE_ERRORS.has(err?.message)) {
+      await randomDelay();
+      if (email) registerFailedAttempt(email);
+      if (req?.ip) registerFailedAttempt(req.ip);
+    }
     next(err);
   } finally {
     await postLoginStats(connexionSuccessful, email, appcode).catch(() => {});

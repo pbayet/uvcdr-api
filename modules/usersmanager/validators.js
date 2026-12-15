@@ -46,6 +46,10 @@ export const upsertUserSchema = z.object({
   ENTITYNAME: z.string().trim().nullish(),
 });
 
+export const resetExternalPasswordSchema = z.object({
+  USRID: z.coerce.number().int().positive("USRID est obligatoire."),
+});
+
 export const upsertServiceSchema = z.object({
   SRVID: z.coerce.number().int().nullish(),
   SRVCOD: z.string().trim().min(1, "SRVCOD est obligatoire.").max(10),
