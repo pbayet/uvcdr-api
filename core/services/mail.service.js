@@ -464,6 +464,72 @@ export async function resolveMailCopies(recipients) {
 }
 
 /**
+ * Pièce jointe nodemailer → { filename, content (base64), contentType, cid }
+ * pour le relais HTTP. Gère `content` (Buffer/chaîne) et `path` (fichier
+ * local, lu ici puisque le serveur n'y a pas accès).
+ */
+async function serializeAttachment(att) {
+  let content;
+  if (att.content != null) {
+    content = Buffer.isBuffer(att.content)
+      ? att.content
+      : Buffer.from(String(att.content), att.encoding || "utf-8");
+  } else if (att.path) {
+    content = await fs.readFile(att.path);
+  } else {
+    throw new Error("MAIL_RELAY_UNSUPPORTED_ATTACHMENT");
+  }
+
+  return {
+    filename: att.filename || (att.path ? path.basename(att.path) : "piece-jointe"),
+    content: content.toString("base64"),
+    contentType: att.contentType,
+    cid: att.cid,
+  };
+}
+
+/**
+ * DEV local uniquement : le poste ne peut pas joindre le relais SMTP. Quand
+ * MAIL_RELAY_URL est renseigné (ex. https://dev.union-vignerons.com/api), le
+ * mail déjà rendu est POSTé à <MAIL_RELAY_URL>/mailrelay/send, qui l'envoie
+ * depuis le serveur (cf. modules/mailrelay/routes.js). Authentifié par le
+ * secret partagé MAIL_RELAY_TOKEN (même valeur dans les deux .env).
+ * Ne JAMAIS renseigner MAIL_RELAY_URL sur un serveur.
+ */
+async function sendViaRelay(message) {
+  if (!process.env.MAIL_RELAY_TOKEN) {
+    throw new Error("MAIL_RELAY_NOT_CONFIGURED");
+  }
+
+  const url = `${process.env.MAIL_RELAY_URL.replace(/\/+$/, "")}/mailrelay/send`;
+  const body = {
+    ...message,
+    attachments: message.attachments?.length
+      ? await Promise.all(message.attachments.map(serializeAttachment))
+      : undefined,
+  };
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Mail-Relay-Token": process.env.MAIL_RELAY_TOKEN,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
+  });
+
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(
+      `MAIL_RELAY_FAILED_[${response.status}${payload?.message ? ` ${payload.message}` : ""}]`,
+    );
+  }
+
+  return { messageId: payload?.messageId ?? payload?.data?.messageId };
+}
+
+/**
  * Envoi bas niveau — HTML/texte déjà prêts.
  *
  * Les utilisateurs configurés en « copie mails » d'un destinataire (to, cc
@@ -480,6 +546,8 @@ export async function resolveMailCopies(recipients) {
  * @param {string|string[]} [options.bcc]
  * @param {Array} [options.attachments] - format nodemailer standard
  * @param {boolean} [options.noMailCopies] - désactive l'ajout des copies mails
+ * @param {boolean} [options.noRelay] - force l'envoi SMTP même si MAIL_RELAY_URL
+ *   est renseigné (utilisé par la route relais elle-même, anti-boucle)
  */
 export async function sendMail({
   to,
@@ -491,6 +559,7 @@ export async function sendMail({
   bcc,
   attachments,
   noMailCopies = false,
+  noRelay = false,
 }) {
   if (!to) throw new Error("MISSING_RECIPIENT");
   if (!subject) throw new Error("MISSING_SUBJECT");
@@ -507,7 +576,7 @@ export async function sendMail({
     }
   }
 
-  const info = await getTransporter().sendMail({
+  const message = {
     from: from || DEFAULT_FROM,
     to,
     cc,
@@ -516,10 +585,15 @@ export async function sendMail({
     html,
     text,
     attachments,
-  });
+  };
+
+  const info =
+    process.env.MAIL_RELAY_URL && !noRelay
+      ? await sendViaRelay(message)
+      : await getTransporter().sendMail(message);
 
   logger.info(
-    `[MAIL] Envoyé à ${Array.isArray(to) ? to.join(", ") : to} | subject="${subject}" | messageId=${info.messageId}`,
+    `[MAIL]${process.env.MAIL_RELAY_URL && !noRelay ? " [RELAIS]" : ""} Envoyé à ${Array.isArray(to) ? to.join(", ") : to} | subject="${subject}" | messageId=${info.messageId}`,
   );
 
   return info;
