@@ -2199,3 +2199,29 @@ export async function markTicketSeen(req) {
 
   return { TCKID: existing[0].TCKID, TCKCOD: TCKNUM };
 }
+
+/**
+ * Marque plusieurs tickets comme consultés d'un coup (« Tout marquer comme
+ * lu »). Renvoie de quoi l'annuler (cf. undoTicketsSeen). Ne touche qu'aux
+ * consultations de l'utilisateur courant et ne renvoie aucune donnée des
+ * tickets : pas de contrôle d'accès ticket par ticket.
+ */
+export async function markTicketsSeen(req) {
+  const USRID = req?.payload?.data?.id;
+  const { TCKIDS } = v.ticketsSeenSchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
+  );
+  return { VIEWS: await services.markTicketsSeen(USRID, TCKIDS) };
+}
+
+/**
+ * Annule un « Tout marquer comme lu » : remet la dernière consultation de
+ * chaque ticket, sauf ceux consultés depuis. Renvoie les tickets rétablis.
+ */
+export async function undoTicketsSeen(req) {
+  const USRID = req?.payload?.data?.id;
+  const { VIEWS } = v.ticketsSeenUndoSchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
+  );
+  return { TCKIDS: await services.undoTicketsSeen(USRID, VIEWS) };
+}

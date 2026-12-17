@@ -664,6 +664,100 @@ export async function markTicketSeen(USRID, TCKID, ADDSEC = 0) {
 }
 
 /**
+ * Marque plusieurs tickets comme consultés par l'utilisateur courant.
+ * Renvoie, par ticket, la consultation précédente (PREVDAT, null si jamais
+ * consulté) et la nouvelle (SEENDAT), pour undoTicketsSeen. En texte : une
+ * Date JS perdrait la précision (et décalerait le fuseau).
+ */
+export async function markTicketsSeen(USRID, TCKIDS) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+      DECLARE @NOW DATETIME2 = SYSDATETIME();
+
+      MERGE dbo.TICKETVIEWS AS target
+      USING (
+        SELECT t.TCKID
+        FROM dbo.TICKETS AS t
+        WHERE t.TCKID IN (SELECT TRY_CAST([value] AS INT) FROM OPENJSON(@TCKIDS))
+      ) AS src
+        ON target.TCKID = src.TCKID AND target.USRID = @USRID
+
+      WHEN MATCHED THEN
+        UPDATE SET LASTSEENDAT = @NOW
+
+      WHEN NOT MATCHED BY TARGET THEN
+        INSERT (TCKID, USRID, LASTSEENDAT)
+        VALUES (src.TCKID, @USRID, @NOW)
+
+      OUTPUT
+        inserted.TCKID,
+        CONVERT(VARCHAR(33), deleted.LASTSEENDAT, 126)  AS PREVDAT,
+        CONVERT(VARCHAR(33), inserted.LASTSEENDAT, 126) AS SEENDAT;
+    `,
+    inputs: {
+      USRID: { type: sql.Int, value: USRID },
+      TCKIDS: { type: sql.NVarChar(sql.MAX), value: JSON.stringify(TCKIDS) },
+    },
+  });
+  return result.recordset;
+}
+
+/**
+ * Annule markTicketsSeen : remet PREVDAT, ou retire la consultation s'il n'y
+ * en avait pas. Un ticket consulté depuis (LASTSEENDAT différent de SEENDAT)
+ * n'est pas touché. Renvoie les TCKID rétablis.
+ */
+export async function undoTicketsSeen(USRID, VIEWS) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+      SET NOCOUNT ON;
+      SET XACT_ABORT ON;
+
+      DECLARE @VW TABLE (TCKID INT, PREVDAT VARCHAR(33), SEENDAT VARCHAR(33));
+      DECLARE @DONE TABLE (TCKID INT);
+
+      INSERT INTO @VW (TCKID, PREVDAT, SEENDAT)
+      SELECT TCKID, PREVDAT, SEENDAT
+      FROM OPENJSON(@VIEWS) WITH (
+        TCKID   INT         '$.TCKID',
+        PREVDAT VARCHAR(33) '$.PREVDAT',
+        SEENDAT VARCHAR(33) '$.SEENDAT'
+      );
+
+      BEGIN TRAN;
+
+      DELETE tv
+      OUTPUT deleted.TCKID INTO @DONE (TCKID)
+      FROM dbo.TICKETVIEWS AS tv
+      INNER JOIN @VW AS vw ON vw.TCKID = tv.TCKID
+      WHERE tv.USRID = @USRID
+        AND vw.PREVDAT IS NULL
+        AND CONVERT(VARCHAR(33), tv.LASTSEENDAT, 126) = vw.SEENDAT;
+
+      UPDATE tv
+      SET LASTSEENDAT = CONVERT(DATETIME2, vw.PREVDAT, 126)
+      OUTPUT inserted.TCKID INTO @DONE (TCKID)
+      FROM dbo.TICKETVIEWS AS tv
+      INNER JOIN @VW AS vw ON vw.TCKID = tv.TCKID
+      WHERE tv.USRID = @USRID
+        AND vw.PREVDAT IS NOT NULL
+        AND CONVERT(VARCHAR(33), tv.LASTSEENDAT, 126) = vw.SEENDAT;
+
+      COMMIT TRAN;
+
+      SELECT DISTINCT TCKID FROM @DONE;
+    `,
+    inputs: {
+      USRID: { type: sql.Int, value: USRID },
+      VIEWS: { type: sql.NVarChar(sql.MAX), value: JSON.stringify(VIEWS) },
+    },
+  });
+  return result.recordset.map((row) => row.TCKID);
+}
+
+/**
  * Journalise les groupes de champs "cœur" du ticket qui viennent de changer
  * (cf. sql/TICKETFIELDCHANGES.table.sql — TITLE/DESCR/CLASSIFICATION/
  * PLANNING/SERVICE/ASSIGNEE ne sont pas suivis individuellement ailleurs,

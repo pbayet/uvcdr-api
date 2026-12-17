@@ -223,6 +223,34 @@ export const ticketSeenSchema = z.object({
   TCKNUM: z.string().trim().min(1, "TCKNUM est obligatoire."),
 });
 
+const TICKETS_SEEN_MAX = 5000;
+
+export const ticketsSeenSchema = z.object({
+  TCKIDS: z
+    .array(z.coerce.number().int().positive())
+    .min(1, "TCKIDS est obligatoire.")
+    .max(TICKETS_SEEN_MAX, `${TICKETS_SEEN_MAX} tickets maximum.`),
+});
+
+/** Date SQL au format ISO 8601 (CONVERT, style 126), sans fuseau. */
+const sqlDateTime = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?$/, "Date invalide.");
+
+/** Annulation : `VIEWS` est la réponse de PUT /seen/all, renvoyée telle quelle. */
+export const ticketsSeenUndoSchema = z.object({
+  VIEWS: z
+    .array(
+      z.object({
+        TCKID: z.coerce.number().int().positive(),
+        PREVDAT: sqlDateTime.nullable(),
+        SEENDAT: sqlDateTime,
+      }),
+    )
+    .min(1, "VIEWS est obligatoire.")
+    .max(TICKETS_SEEN_MAX, `${TICKETS_SEEN_MAX} tickets maximum.`),
+});
+
 export const categoryCreateSchema = z.object({
   NAME: z.string().trim().min(1, "NAME est obligatoire.").max(100),
   DESCR: z.string().trim().max(1000).nullish(),

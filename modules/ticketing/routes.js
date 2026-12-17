@@ -114,6 +114,30 @@ router.put(
   },
 );
 
+router.put(
+  "/seen/all",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.markTicketsSeen(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.put(
+  "/seen/undo",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.undoTicketsSeen(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 /* ─────────────────────────────────────────────
    CC — Destinataires en copie
 ───────────────────────────────────────────── */

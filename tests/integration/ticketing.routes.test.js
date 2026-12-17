@@ -109,6 +109,43 @@ describe("Intégration :: /api/ticketing", () => {
     expect(priorities.status).toBe(200);
   });
 
+  it("PUT /api/ticketing/seen/all marque les tickets et renvoie de quoi annuler", async () => {
+    const views = [{ TCKID: 100, PREVDAT: null, SEENDAT: "2026-12-17T12:00:00.1234567" }];
+    ticketingServices.markTicketsSeen.mockResolvedValue(views);
+
+    const res = await request(app)
+      .put("/api/ticketing/seen/all")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ TCKIDS: [100] });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.VIEWS).toEqual(views);
+    expect(ticketingServices.markTicketsSeen).toHaveBeenCalledWith(expect.any(Number), [100]);
+
+    // La réponse renvoyée telle quelle annule l'opération.
+    ticketingServices.undoTicketsSeen.mockResolvedValue([100]);
+    const undo = await request(app)
+      .put("/api/ticketing/seen/undo")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ VIEWS: res.body.data.VIEWS });
+
+    expect(undo.status).toBe(200);
+    expect(undo.body.data.TCKIDS).toEqual([100]);
+    expect(ticketingServices.undoTicketsSeen).toHaveBeenCalledWith(expect.any(Number), views);
+  });
+
+  it("PUT /api/ticketing/seen/all et /seen/undo refusent un payload invalide → 400", async () => {
+    const put = (path, body) =>
+      request(app).put(`/api/ticketing/seen/${path}`).set("Authorization", `Bearer ${token}`).send(body);
+
+    expect((await put("all", { TCKIDS: [] })).status).toBe(400);
+    expect(
+      (await put("undo", { VIEWS: [{ TCKID: 1, PREVDAT: "hier", SEENDAT: "2026-12-17T12:00:00" }] })).status,
+    ).toBe(400);
+    expect(ticketingServices.markTicketsSeen).not.toHaveBeenCalled();
+    expect(ticketingServices.undoTicketsSeen).not.toHaveBeenCalled();
+  });
+
   it("un token expiré est rejeté avec 401 TOKEN_EXPIRED", async () => {
     const jwt = await import("jsonwebtoken");
     const expiredToken = jwt.default.sign(
