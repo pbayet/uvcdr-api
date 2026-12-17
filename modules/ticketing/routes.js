@@ -1,11 +1,21 @@
 import express from "express";
 import * as authMiddlewares from "../../core/middlewares/auth.middleware.js";
 import * as controllers from "./controllers.js";
+import { isTicketingManager } from "./utils.js";
 import * as assistantControllers from "./assistant/controllers.js";
 import { scheduleDailyTask } from "../../core/utils/scheduler.utils.js";
 import { createSseReply, wantsEventStream } from "../../core/utils/sse.utils.js";
 
 const router = express.Router();
+
+/** Réserve une route aux gestionnaires (après authVerifyMiddleware). */
+function requireManager(req, _res, next) {
+  next(
+    isTicketingManager(req.payload)
+      ? undefined
+      : new Error("ACCESS_DENIED_WO_LOGOUT"),
+  );
+}
 
 const IS_PROD = process.env.NODE_ENV === "production";
 
@@ -13,6 +23,10 @@ const IS_PROD = process.env.NODE_ENV === "production";
 // inactives depuis plus de AI_HISTORY_RETENTION_DAYS jours, APPCOD 'TCK' ;
 // cf. core/config/aiHistory.config.js). Décalée de celle de la FSA (03:50).
 scheduleDailyTask(assistantControllers.purgeAssistantHistory, 3, 55);
+
+// Clôture automatique des tickets résolus, selon le délai de leur service
+// (SERVICES.AUTOCLSDAYS). Production uniquement, comme les relances FSA.
+if (IS_PROD) scheduleDailyTask(controllers.autoCloseResolvedTickets, 4, 10);
 
 /* ─────────────────────────────────────────────
    DEV — Test des templates d'email (envoie un exemplaire de chaque
@@ -505,7 +519,7 @@ router.get(
 );
 
 // Gestion des services/membres (paramètres) : réservé aux profils
-// gestionnaires (PRMNAM ∈ MODIFY_PERMS, cf. auth.middleware.js) — les
+// gestionnaires (requireManager, cf. utils.isTicketingManager) — les
 // consultations ci-dessus (services actifs, membres d'un service) restent
 // ouvertes à tout utilisateur connecté (utilisées par le formulaire de
 // ticket), seules la liste "administration" et les écritures sont
@@ -513,6 +527,7 @@ router.get(
 router.get(
   "/services/all",
   authMiddlewares.authVerifyMiddleware,
+  requireManager,
   async (req, res, next) => {
     try {
       res.json(await controllers.getAllServices(req));
@@ -537,6 +552,7 @@ router.get(
 router.post(
   "/services",
   authMiddlewares.authVerifyMiddleware,
+  requireManager,
   async (req, res, next) => {
     try {
       res.status(201).json(await controllers.createService(req));
@@ -549,9 +565,36 @@ router.post(
 router.put(
   "/services/:srvid",
   authMiddlewares.authVerifyMiddleware,
+  requireManager,
   async (req, res, next) => {
     try {
       res.json(await controllers.updateService(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// Délais de clôture : services dont l'utilisateur est membre et ADMIN ou
+// plus (contrôlé par les contrôleurs).
+router.get(
+  "/services/delays",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.getMyServiceDelays(req));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.put(
+  "/services/:srvid/delays",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    try {
+      res.json(await controllers.updateServiceDelays(req));
     } catch (err) {
       next(err);
     }
@@ -573,6 +616,7 @@ router.get(
 router.post(
   "/services/:srvid/members",
   authMiddlewares.authVerifyMiddleware,
+  requireManager,
   async (req, res, next) => {
     try {
       res.status(201).json(await controllers.addServiceMember(req));
@@ -585,6 +629,7 @@ router.post(
 router.put(
   "/services/:srvid/members/:usrid",
   authMiddlewares.authVerifyMiddleware,
+  requireManager,
   async (req, res, next) => {
     try {
       res.json(await controllers.updateServiceMember(req));
@@ -597,6 +642,7 @@ router.put(
 router.delete(
   "/services/:srvid/members/:usrid",
   authMiddlewares.authVerifyMiddleware,
+  requireManager,
   async (req, res, next) => {
     try {
       res.json(await controllers.removeServiceMember(req));

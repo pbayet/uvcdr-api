@@ -410,3 +410,77 @@ describe("modules/ticketing/controllers :: notes", () => {
     expect(services.deleteNote).toHaveBeenCalledWith({ NTEID: 9 });
   });
 });
+
+describe("modules/ticketing/controllers :: autoCloseResolvedTickets", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("ne fait rien sans ticket à clôturer", async () => {
+    services.getTicketsToAutoClose.mockResolvedValue([]);
+
+    expect(await controllers.autoCloseResolvedTickets()).toEqual({ CLOSED: 0 });
+    expect(services.updateTicket).not.toHaveBeenCalled();
+  });
+
+  it("clôture sans marquer le ticket comme vu et continue après un échec", async () => {
+    services.getTicketsToAutoClose.mockResolvedValue([
+      { TCKCOD: "TCK-000001", CREUSR: 7, AUTOCLSDAYS: 5 },
+      { TCKCOD: "TCK-000100", CREUSR: 1, AUTOCLSDAYS: 5 },
+    ]);
+    services.getStatuses.mockResolvedValue([
+      { STSID: 4, CODE: "RSLV" },
+      { STSID: 5, CODE: "CLSD" },
+    ]);
+    services.getTicket.mockImplementation(async (USRID, TCKCOD) =>
+      TCKCOD === "TCK-000100" ? [buildTicketRow()] : [],
+    );
+
+    expect(await controllers.autoCloseResolvedTickets()).toEqual({ CLOSED: 1 });
+    expect(services.updateTicket).toHaveBeenCalledTimes(1);
+    expect(services.updateTicket).toHaveBeenCalledWith(
+      expect.objectContaining({ STSID: 5, CMNT: expect.stringContaining("5 jours") }),
+    );
+    expect(services.markTicketSeen).not.toHaveBeenCalled();
+    await flushAllDebounced();
+  });
+});
+
+describe("modules/ticketing/controllers :: délais de clôture par service", () => {
+  const reqAs = (permission, body = {}) => ({
+    ...buildReq({ payload: { application: "TCK", data: { id: 1 }, permission }, body, params: { srvid: "10" } }),
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    services.getServiceDelays.mockResolvedValue([
+      { SRVID: 10, ACTIVE: true, AUTOCLSDAYS: 0, DEFCLSDAYS: 30 },
+      { SRVID: 20, ACTIVE: true, AUTOCLSDAYS: 0, DEFCLSDAYS: 30 },
+    ]);
+  });
+
+  it("un ADMIN ne voit que ses services, un utilisateur simple aucun", async () => {
+    services.getUserServiceIds.mockResolvedValue([10]);
+
+    expect((await controllers.getMyServiceDelays(reqAs("ADMIN"))).map((s) => s.SRVID)).toEqual([10]);
+    expect(await controllers.getMyServiceDelays(reqAs("USER"))).toEqual([]);
+  });
+
+  it("un ADMIN membre du service modifie ses délais", async () => {
+    services.getUserServiceIds.mockResolvedValue([10]);
+
+    await controllers.updateServiceDelays(reqAs("ADMIN", { DEFCLSDAYS: 5 }));
+
+    expect(services.updateServiceDelays).toHaveBeenCalledWith(10, { DEFCLSDAYS: 5 });
+  });
+
+  it.each([
+    ["un ADMIN hors du service", "ADMIN", [20]],
+    ["un membre non administrateur", "USER", [10]],
+  ])("refuse %s (403)", async (_, permission, ids) => {
+    services.getUserServiceIds.mockResolvedValue(ids);
+
+    await expect(
+      controllers.updateServiceDelays(reqAs(permission, { DEFCLSDAYS: 5 })),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(services.updateServiceDelays).not.toHaveBeenCalled();
+  });
+});

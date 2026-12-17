@@ -113,6 +113,12 @@ export const ROUTES_TO_SAVE_IN_BASE = [
     comment: "Modification d'un service ticketing",
   },
   {
+    method: "PUT",
+    route: "/api/ticketing/services/:srvid/delays",
+    appcode: "TCK",
+    comment: "Modification des délais de clôture d'un service ticketing",
+  },
+  {
     method: "POST",
     route: "/api/ticketing/services/:srvid/members",
     appcode: "TCK",

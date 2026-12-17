@@ -6,6 +6,24 @@ import { utcToParisIso } from "../../core/utils/dates.utils.js";
    d'objets ticket avec leurs notes imbriquées.
 ═══════════════════════════════════════════════════════════════ */
 
+/**
+ * Gestionnaire du ticketing (ADMIN ou plus, même règle que CAN_MODIFY côté
+ * front) : niveau 1, ou permission listée dans MODIFY_PERMS. Le jeton doit
+ * être celui du ticketing : un ADMIN d'une autre application n'y a aucun
+ * droit de gestion.
+ */
+export function isTicketingManager(payload) {
+  if (String(payload?.application ?? "").toUpperCase() !== "TCK") return false;
+  const managers = (process.env.MODIFY_PERMS || "")
+    .split(",")
+    .map((p) => p.trim().toUpperCase())
+    .filter(Boolean);
+  return (
+    payload.permissionLevel === 1 ||
+    managers.includes(String(payload.permission || "").toUpperCase())
+  );
+}
+
 export function formatTickets(rows) {
   if (!rows?.length) return [];
 

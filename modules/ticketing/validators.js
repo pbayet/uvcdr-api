@@ -392,6 +392,20 @@ export const projectUsersSchema = z.object({
 });
 
 /* ─────────────────────────────────────────────
+   Délais de clôture d'un service (jours, 0 = jamais) : mêmes bornes que
+   sql/TICKETING_delais.alter.sql.
+───────────────────────────────────────────── */
+export const serviceDelaysSchema = z
+  .object({
+    AUTOCLSDAYS: z.coerce.number().int().min(0).max(365).optional(),
+    DEFCLSDAYS: z.coerce.number().int().min(0).max(365).optional(),
+  })
+  .refine(
+    (data) => Object.keys(data).length > 0,
+    "Aucun délai à mettre à jour.",
+  );
+
+/* ─────────────────────────────────────────────
    USERSETTINGS — Préférences utilisateur (module ticketing)
 ───────────────────────────────────────────── */
 export const userSettingsSchema = z
@@ -400,6 +414,11 @@ export const userSettingsSchema = z
     AUTOSAVETICKET: z.coerce.boolean().optional(),
     MAILONCC: z.coerce.boolean().optional(),
     MAILONPROJECT: z.coerce.boolean().optional(),
+    // Délais propres à l'utilisateur (0 = désactivé / immédiat) : mêmes
+    // bornes que sql/TICKETING_delais.alter.sql.
+    MAILGRPMIN: z.coerce.number().int().min(0).max(60).optional(),
+    REMINDMIN: z.coerce.number().int().min(0).max(240).optional(),
+    AUTOSAVEMS: z.coerce.number().int().min(500).max(30000).optional(),
   })
   .refine(
     (data) => Object.keys(data).length > 0,

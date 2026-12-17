@@ -57,16 +57,18 @@ SELECT
   t.CREDAT,
   t.UPDDAT,
   -- CLSDAT réel si renseigné (closeTicket), sinon calculé à la volée
-  -- (sans écriture en base) lorsque le ticket est CNCL/CLSD depuis plus
-  -- d'1 mois (date du dernier changement de statut, cf. V_TCK_LASTTRK /
-  -- ltrk.CREDAT) : la CLSDAT attribuée est alors CREDAT + 1 mois, et non
-  -- CREDAT lui-même.
+  -- (sans écriture en base) lorsque le ticket est CNCL/CLSD depuis au moins
+  -- DEFCLSDAYS jours (date du dernier changement de statut, cf.
+  -- V_TCK_LASTTRK / ltrk.CREDAT) : la CLSDAT attribuée est alors CREDAT +
+  -- ce délai, et non CREDAT lui-même. Délai du service principal du ticket
+  -- (SERVICES.DEFCLSDAYS, transmis par @SRVDELAYS ; 0 = jamais).
   COALESCE(
     t.CLSDAT,
     CASE
       WHEN sts.CODE IN ('CNCL', 'CLSD')
-       AND ltrk.CREDAT <= DATEADD(MONTH, -1, SYSUTCDATETIME())
-      THEN DATEADD(MONTH, 1, ltrk.CREDAT)
+       AND COALESCE(sdl.DEFCLSDAYS, @DEFCLSDAYS) > 0
+       AND ltrk.CREDAT <= DATEADD(DAY, -COALESCE(sdl.DEFCLSDAYS, @DEFCLSDAYS), SYSUTCDATETIME())
+      THEN DATEADD(DAY, COALESCE(sdl.DEFCLSDAYS, @DEFCLSDAYS), ltrk.CREDAT)
     END
   ) AS CLSDAT,
   t.DLTD,
@@ -297,6 +299,10 @@ FROM dbo.TICKETS AS t
 -- Service
 LEFT JOIN dbo.SERVICES          AS srv  ON srv.SRVID   = t.SRVID
 
+-- Délai de clôture définitive de ce service (cf. CLSDAT plus haut)
+LEFT JOIN OPENJSON(@SRVDELAYS) WITH (SRVID INT, DEFCLSDAYS INT) AS sdl
+  ON sdl.SRVID = t.SRVID
+
 -- Services co-attribués (many-to-many, cf. sql/TICKETSERVICES.table.sql)
 LEFT JOIN dbo.TICKETSERVICES     AS tsv  ON tsv.TCKID   = t.TCKID
 LEFT JOIN dbo.SERVICES           AS tsvsrv ON tsvsrv.SRVID = tsv.SRVID
@@ -378,12 +384,14 @@ WHERE
    GET — Liste de tous les tickets accessibles par l'utilisateur
 ─────────────────────────────────────────────────────────────── */
 export async function getTickets(USRID) {
+  const delayInputs = await getDefinitiveCloseInputs();
   const result = await runQuery({
     moduleUrl: import.meta.url,
     query: `${SELECT_TICKETS} ORDER BY t.UPDDAT DESC, t.TCKID DESC, n.CREDAT ASC`,
     inputs: {
       USRID: { type: sql.Int, value: USRID },
       CODE: { type: sql.NVarChar(30), value: null },
+      ...delayInputs,
     },
   });
   return result.recordset;
@@ -393,12 +401,14 @@ export async function getTickets(USRID) {
    GET — Un ticket par TCKCOD
 ─────────────────────────────────────────────────────────────── */
 export async function getTicket(USRID, CODE) {
+  const delayInputs = await getDefinitiveCloseInputs();
   const result = await runQuery({
     moduleUrl: import.meta.url,
     query: `${SELECT_TICKETS} AND t.TCKCOD = @CODE ORDER BY n.CREDAT ASC`,
     inputs: {
       USRID: { type: sql.Int, value: USRID },
       CODE: { type: sql.NVarChar(30), value: CODE },
+      ...delayInputs,
     },
   });
   return result.recordset;
@@ -1019,7 +1029,7 @@ export async function getServices() {
 /**
  * Variante "administration" de `getServices` : renvoie TOUS les services
  * (actifs et inactifs), sans jointure sur les membres — la gestion des
- * services (settings, ADMIN/SUPERADMIN/DEV, cf. requirePermission) doit
+ * services (settings, ADMIN/SUPERADMIN/DEV, cf. requireManager) doit
  * pouvoir retrouver et réactiver un service désactivé, ce que `getServices`
  * ne permet pas (filtré sur ACTIVE = 1, pour le formulaire de ticket).
  */
@@ -1082,6 +1092,116 @@ export async function updateService({ SRVID, NAME, DESCR, ACTIVE }) {
     },
   });
   return { AFFECTED: result.recordset[0]?.AFFECTED ?? 0 };
+}
+
+/* ── Délais de clôture par service (cf. sql/TICKETING_delais.alter.sql) ── */
+
+const DEFAULT_SERVICE_DELAYS = { AUTOCLSDAYS: 0, DEFCLSDAYS: 30 };
+
+/**
+ * Délais de clôture de tous les services. `SELECT *` : ils retombent sur
+ * leur défaut tant que leurs colonnes n'existent pas en base.
+ */
+export async function getServiceDelays() {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `SELECT * FROM dbo.SERVICES ORDER BY NAME;`,
+  });
+  return result.recordset.map((row) => ({
+    SRVID: row.SRVID,
+    NAME: row.NAME,
+    ACTIVE: !!row.ACTIVE,
+    AUTOCLSDAYS: row.AUTOCLSDAYS ?? DEFAULT_SERVICE_DELAYS.AUTOCLSDAYS,
+    DEFCLSDAYS: row.DEFCLSDAYS ?? DEFAULT_SERVICE_DELAYS.DEFCLSDAYS,
+  }));
+}
+
+/** Services dont l'utilisateur est membre actif. */
+export async function getUserServiceIds(USRID) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SELECT DISTINCT SRVID
+    FROM dbo.SERVICEASSIGNMENTS
+    WHERE USRID = @USRID AND ACTIVE = 1;
+    `,
+    inputs: { USRID: { type: sql.Int, value: USRID } },
+  });
+  return result.recordset.map((row) => row.SRVID);
+}
+
+/** Modifie les délais fournis ; les autres gardent leur valeur. */
+export async function updateServiceDelays(SRVID, { AUTOCLSDAYS, DEFCLSDAYS }) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    UPDATE dbo.SERVICES
+    SET AUTOCLSDAYS = COALESCE(@AUTOCLSDAYS, AUTOCLSDAYS),
+        DEFCLSDAYS  = COALESCE(@DEFCLSDAYS, DEFCLSDAYS)
+    WHERE SRVID = @SRVID;
+    `,
+    inputs: {
+      SRVID: { type: sql.Int, value: SRVID },
+      AUTOCLSDAYS: { type: sql.Int, value: AUTOCLSDAYS ?? null },
+      DEFCLSDAYS: { type: sql.Int, value: DEFCLSDAYS ?? null },
+    },
+  });
+  return { AFFECTED: result.rowsAffected?.[0] ?? 0 };
+}
+
+/**
+ * Paramètres @SRVDELAYS / @DEFCLSDAYS de SELECT_TICKETS. Des délais
+ * illisibles ne doivent pas empêcher d'afficher les tickets.
+ */
+async function getDefinitiveCloseInputs() {
+  let delays = [];
+  try {
+    delays = await getServiceDelays();
+  } catch {
+    // Défaut pour tous les services.
+  }
+  return {
+    SRVDELAYS: {
+      type: sql.NVarChar(sql.MAX),
+      value: JSON.stringify(
+        delays.map(({ SRVID, DEFCLSDAYS }) => ({ SRVID, DEFCLSDAYS })),
+      ),
+    },
+    DEFCLSDAYS: { type: sql.Int, value: DEFAULT_SERVICE_DELAYS.DEFCLSDAYS },
+  };
+}
+
+/**
+ * Tickets résolus à clôturer automatiquement : délai de leur service
+ * principal écoulé depuis la résolution, sans note du demandeur depuis
+ * (c'est ainsi qu'il conteste la résolution, cf. mail « résolu »). Les
+ * tickets fusionnés sont exclus : leur statut est partagé avec des tickets
+ * qui peuvent relever d'un autre service, donc d'un autre délai.
+ */
+export async function getTicketsToAutoClose() {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SELECT t.TCKID, t.TCKCOD, t.CREUSR, srv.AUTOCLSDAYS
+    FROM dbo.TICKETS AS t
+    INNER JOIN dbo.SERVICES      AS srv  ON srv.SRVID  = t.SRVID
+    INNER JOIN dbo.V_TCK_LASTTRK AS ltrk ON ltrk.TCKID = t.TCKID
+    INNER JOIN dbo.STATUSES      AS sts  ON sts.STSID  = ltrk.STSID
+    WHERE srv.AUTOCLSDAYS > 0
+      AND sts.CODE = 'RSLV'
+      AND ISNULL(t.DLTD, 0) = 0
+      AND t.CLSDAT IS NULL
+      AND t.MRGID IS NULL
+      AND ltrk.CREDAT <= DATEADD(DAY, -srv.AUTOCLSDAYS, SYSUTCDATETIME())
+      AND NOT EXISTS (
+        SELECT 1 FROM dbo.TICKETNOTES AS n
+        WHERE n.TCKID = t.TCKID
+          AND n.USRID = t.CREUSR
+          AND n.CREDAT > ltrk.CREDAT
+      );
+    `,
+  });
+  return result.recordset;
 }
 
 export async function getServiceMembers(SRVID) {
@@ -2565,7 +2685,8 @@ export async function getProjectMemberEmails(PRJIDS) {
    Remplace le stockage localStorage des préférences d'affichage du ticket
    (SHOWTASKSINFORM/AUTOSAVETICKET) et porte aussi les deux préférences de
    notification mail (MAILONCC/MAILONPROJECT — cf. controllers.js,
-   getExtraMailRecipients).
+   getExtraMailRecipients) et les délais automatiques de l'utilisateur
+   (MAILGRPMIN… — cf. sql/TICKETING_delais.alter.sql).
 ───────────────────────────────────────────── */
 
 const DEFAULT_USER_SETTINGS = {
@@ -2573,6 +2694,9 @@ const DEFAULT_USER_SETTINGS = {
   AUTOSAVETICKET: true,
   MAILONCC: true,
   MAILONPROJECT: true,
+  MAILGRPMIN: 2,
+  REMINDMIN: 5,
+  AUTOSAVEMS: 1500,
 };
 
 const USER_SETTINGS_KEYS = Object.keys(DEFAULT_USER_SETTINGS);
@@ -2581,13 +2705,14 @@ const USER_SETTINGS_KEYS = Object.keys(DEFAULT_USER_SETTINGS);
  * Préférences d'un utilisateur, toujours complètes (fusionnées avec
  * DEFAULT_USER_SETTINGS si la ligne n'existe pas encore, ou si une colonne
  * y est NULL — ne devrait pas arriver via upsertUserSettings, mais reste
- * défensif) : jamais null/undefined côté appelant.
+ * défensif) : jamais null/undefined côté appelant. `SELECT *` : les délais
+ * retombent sur leur défaut tant que leurs colonnes n'existent pas en base.
  */
 export async function getUserSettings(USRID) {
   const result = await runQuery({
     moduleUrl: import.meta.url,
     query: `
-    SELECT SHOWTASKSINFORM, AUTOSAVETICKET, MAILONCC, MAILONPROJECT
+    SELECT *
     FROM dbo.USERSETTINGS
     WHERE USRID = @USRID;
     `,
@@ -2598,10 +2723,15 @@ export async function getUserSettings(USRID) {
   const settings = { ...DEFAULT_USER_SETTINGS };
   for (const key of USER_SETTINGS_KEYS) {
     if (row[key] !== null && row[key] !== undefined) {
-      settings[key] = !!row[key];
+      settings[key] = isDelay(key) ? Number(row[key]) : !!row[key];
     }
   }
   return settings;
+}
+
+/** Préférence numérique (délai), par opposition aux cases à cocher. */
+function isDelay(key) {
+  return typeof DEFAULT_USER_SETTINGS[key] === "number";
 }
 
 /**
@@ -2617,16 +2747,17 @@ export async function upsertUserSettings(USRID, patch = {}) {
 
   const inputs = { USRID: { type: sql.Int, value: USRID } };
   for (const key of providedKeys) {
-    inputs[key] = { type: sql.Bit, value: !!patch[key] };
+    inputs[key] = isDelay(key)
+      ? { type: sql.Int, value: patch[key] }
+      : { type: sql.Bit, value: !!patch[key] };
   }
 
   const updateSet = providedKeys.map((key) => `[${key}] = @${key}`);
-  const insertCols = ["USRID", ...USER_SETTINGS_KEYS, "CREUSR"];
+  // Colonnes absentes de l'INSERT → leur défaut SQL.
+  const insertCols = ["USRID", ...providedKeys, "CREUSR"];
   const insertVals = [
     "@USRID",
-    ...USER_SETTINGS_KEYS.map((key) =>
-      providedKeys.includes(key) ? `@${key}` : "DEFAULT",
-    ),
+    ...providedKeys.map((key) => `@${key}`),
     "@USRID",
   ];
 

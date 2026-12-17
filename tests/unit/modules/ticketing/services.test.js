@@ -18,7 +18,7 @@ describe("modules/ticketing/services :: tickets", () => {
     const result = await services.getTickets(42);
 
     expect(result).toEqual([{ TCKID: 1 }]);
-    const [args] = runQuery.mock.calls[0];
+    const [args] = runQuery.mock.calls.at(-1);
     expect(args.inputs.USRID.value).toBe(42);
     expect(args.inputs.CODE.value).toBeNull();
   });
@@ -28,7 +28,7 @@ describe("modules/ticketing/services :: tickets", () => {
 
     await services.getTicket(42, "TCK-000001");
 
-    const [args] = runQuery.mock.calls[0];
+    const [args] = runQuery.mock.calls.at(-1);
     expect(args.inputs.USRID.value).toBe(42);
     expect(args.inputs.CODE.value).toBe("TCK-000001");
   });
@@ -217,5 +217,60 @@ describe("modules/ticketing/services :: setTicketCc :: auto-association des serv
 
     // Aucun nouveau CC → pas de requête d'auto-association (3 appels seulement).
     expect(runQuery).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("modules/ticketing/services :: délais par utilisateur", () => {
+  beforeEach(() => {
+    runQuery.mockReset();
+  });
+
+  it("getUserSettings complète les délais absents de la base par leur défaut", async () => {
+    runQuery.mockResolvedValue({ recordset: [{ USRID: 42, MAILONCC: false }] });
+
+    expect(await services.getUserSettings(42)).toEqual({
+      SHOWTASKSINFORM: false,
+      AUTOSAVETICKET: true,
+      MAILONCC: false,
+      MAILONPROJECT: true,
+      MAILGRPMIN: 2,
+      REMINDMIN: 5,
+      AUTOSAVEMS: 1500,
+    });
+  });
+
+  it("getTickets transmet le délai de clôture définitive de chaque service, 0 compris", async () => {
+    runQuery
+      .mockResolvedValueOnce({ recordset: [{ SRVID: 1, DEFCLSDAYS: 0 }, { SRVID: 2 }] })
+      .mockResolvedValueOnce({ recordset: [] });
+
+    await services.getTickets(42);
+
+    expect(JSON.parse(runQuery.mock.calls[1][0].inputs.SRVDELAYS.value)).toEqual([
+      { SRVID: 1, DEFCLSDAYS: 0 },
+      { SRVID: 2, DEFCLSDAYS: 30 },
+    ]);
+  });
+
+  it("getTickets garde 30 jours si les délais sont illisibles", async () => {
+    runQuery
+      .mockRejectedValueOnce(new Error("DB"))
+      .mockResolvedValueOnce({ recordset: [] });
+
+    await services.getTickets(42);
+
+    expect(runQuery.mock.calls[1][0].inputs.SRVDELAYS.value).toBe("[]");
+    expect(runQuery.mock.calls[1][0].inputs.DEFCLSDAYS.value).toBe(30);
+  });
+
+  it("upsertUserSettings n'écrit que les préférences fournies, délais en entier", async () => {
+    runQuery.mockResolvedValue({ recordset: [] });
+
+    await services.upsertUserSettings(42, { REMINDMIN: 7 });
+
+    const [{ query, inputs }] = runQuery.mock.calls[0];
+    expect(inputs.REMINDMIN.value).toBe(7);
+    expect(query).toContain("INSERT (USRID, REMINDMIN, CREUSR)");
+    expect(query).not.toContain("MAILGRPMIN");
   });
 });

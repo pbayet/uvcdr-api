@@ -146,6 +146,51 @@ describe("Intégration :: /api/ticketing", () => {
     expect(ticketingServices.undoTicketsSeen).not.toHaveBeenCalled();
   });
 
+  describe("gestion des services et de leurs membres", () => {
+    const ROUTES = [
+      ["get", "/services/all"],
+      ["post", "/services"],
+      ["put", "/services/10"],
+      ["post", "/services/10/members"],
+      ["put", "/services/10/members/1"],
+      ["delete", "/services/10/members/1"],
+    ];
+    const tokenFor = async (permissionName, appcode = "TCK") => {
+      const { token: auth, raw } = await buildAuthToken({
+        EMAIL: `${permissionName}-${appcode}@union-vignerons.com`.toLowerCase(),
+        appcode,
+        permissionName,
+      });
+      usersmanagerServices.getUserByEmail.mockResolvedValue([raw]);
+      return auth;
+    };
+    const call = (method, path, auth) =>
+      request(app)[method](`/api/ticketing${path}`).set("Authorization", `Bearer ${auth}`)
+        .send({ NAME: "Data", USRID: 1, ACTIVE: true });
+
+    it.each(ROUTES)("%s %s : refusée à un utilisateur simple et à l'ADMIN d'une autre application", async (method, path) => {
+      for (const identity of [["USER"], ["ADMIN", "FAQ"]]) {
+        const res = await call(method, path, await tokenFor(...identity));
+        expect(res.status).toBe(460);
+      }
+      for (const fn of ["getAllServices", "createService", "updateService", "addServiceMember", "updateServiceMember", "removeServiceMember"]) {
+        expect(ticketingServices[fn]).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each(ROUTES)("%s %s : ouverte à un ADMIN du ticketing", async (method, path) => {
+      for (const fn of ["getAllServices", "createService", "updateService", "addServiceMember", "updateServiceMember", "removeServiceMember"]) {
+        ticketingServices[fn].mockResolvedValue({ AFFECTED: 1 });
+      }
+      expect((await call(method, path, await tokenFor("ADMIN"))).status).toBeLessThan(300);
+    });
+
+    it("les membres d'un service restent consultables par tous", async () => {
+      ticketingServices.getServiceMembers.mockResolvedValue([]);
+      expect((await call("get", "/services/10/members", await tokenFor("USER"))).status).toBe(200);
+    });
+  });
+
   it("un token expiré est rejeté avec 401 TOKEN_EXPIRED", async () => {
     const jwt = await import("jsonwebtoken");
     const expiredToken = jwt.default.sign(

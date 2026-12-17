@@ -122,6 +122,22 @@ const NOTE_MAIL_DEBOUNCE_MAX_MS =
   Number(process.env.TICKET_NOTE_MAIL_DEBOUNCE_MAX_MS) || 15 * 60 * 1000;
 
 /**
+ * Délai de regroupement des mails d'un ticket : celui choisi par son
+ * demandeur (USERSETTINGS.MAILGRPMIN, 0 = immédiat), sinon `fallbackMs`.
+ */
+async function getMailDelayMs(ticket, fallbackMs) {
+  try {
+    const minutes = (await services.getUserSettings(ticket.CREUSR))?.MAILGRPMIN;
+    return Number.isFinite(minutes) ? minutes * 60 * 1000 : fallbackMs;
+  } catch (err) {
+    logger.error(
+      `[TICKETING][MAIL] Délai de regroupement illisible pour ${ticket?.TCKCOD ?? "?"} : ${err.message}`,
+    );
+    return fallbackMs;
+  }
+}
+
+/**
  * Emails des membres actifs d'un service, en excluant éventuellement un
  * utilisateur (ex: l'auteur d'une note qu'on ne veut pas notifier de son
  * propre message s'il se trouve être aussi membre du service).
@@ -747,16 +763,18 @@ async function notifyTicketClosed(ticket, actorUsrId) {
  * lui-même, la notification au créateur est sautée (les destinataires en
  * copie/projet, eux, la reçoivent toujours).
  */
-function scheduleTicketUpdateNotification(baselineTicket, actorUsrId) {
+async function scheduleTicketUpdateNotification(baselineTicket, actorUsrId) {
   const TCKID = baselineTicket?.TCKID;
   if (!TCKID) return;
+
+  const delayMs = await getMailDelayMs(baselineTicket, STATUS_MAIL_DEBOUNCE_MS);
 
   debounceCollect(
     `ticket-update:${TCKID}`,
     { ticket: baselineTicket, actorUsrId },
     {
-      delayMs: STATUS_MAIL_DEBOUNCE_MS,
-      maxWaitMs: STATUS_MAIL_DEBOUNCE_MAX_MS,
+      delayMs,
+      maxWaitMs: Math.max(delayMs, STATUS_MAIL_DEBOUNCE_MAX_MS),
       onFlush: async (items) => {
         const first = items[0].ticket;
         try {
@@ -814,19 +832,23 @@ function scheduleTicketUpdateNotification(baselineTicket, actorUsrId) {
  * - note du créateur (le "demandeur")     → membres du service qui traite le ticket
  * - note d'une personne du service        → créateur du ticket
  */
-function scheduleNoteNotification({ ticket, note }) {
+async function scheduleNoteNotification({ ticket, note }) {
   const TCKID = ticket?.TCKID;
   if (!TCKID || !note) return;
 
   const fromRequester = String(note.USRID) === String(ticket.CREUSR);
   const direction = fromRequester ? "to-service" : "to-requester";
+  // Délai du demandeur seulement quand c'est lui qui reçoit le mail.
+  const delayMs = fromRequester
+    ? NOTE_MAIL_DEBOUNCE_MS
+    : await getMailDelayMs(ticket, NOTE_MAIL_DEBOUNCE_MS);
 
   debounceCollect(
     `ticket-note:${TCKID}:${direction}`,
     { ticket, note },
     {
-      delayMs: NOTE_MAIL_DEBOUNCE_MS,
-      maxWaitMs: NOTE_MAIL_DEBOUNCE_MAX_MS,
+      delayMs,
+      maxWaitMs: Math.max(delayMs, NOTE_MAIL_DEBOUNCE_MAX_MS),
       onFlush: async (items) => {
         const { ticket: lastTicket } = items[items.length - 1];
         try {
@@ -970,8 +992,14 @@ export async function updateTicket(req) {
  * changements, fusion, temps réel et email différé. Partagé par la route
  * PUT / et l'assistant IA (changement de statut, cf.
  * modules/ticketing/assistant/tools.js).
+ * `automatic` : action de l'application et non de `BASE_USRID`, qui est donc
+ * prévenu par mail et ne « voit » pas le ticket.
  */
-export async function updateTicketAs(body, BASE_USRID) {
+export async function updateTicketAs(
+  body,
+  BASE_USRID,
+  { automatic = false } = {},
+) {
 
   const rowBaseTicket = await services.getTicket(BASE_USRID, body.TCKNUM);
   const baseTicket = utils.formatTicket(rowBaseTicket); // lève 404 si absent/inaccessible
@@ -1193,7 +1221,7 @@ export async function updateTicketAs(body, BASE_USRID) {
           payload: { TCKID: sib.TCKID, TCKCOD: sib.TCKCOD },
         });
 
-        scheduleTicketUpdateNotification(sibBaseline, BASE_USRID);
+        await scheduleTicketUpdateNotification(sibBaseline, BASE_USRID);
       } catch (err) {
         logger.error(
           `[TICKETING][MERGE] Échec de la synchronisation de statut du ticket ${sib.TCKCOD ?? sib.TCKID} (groupe ${ticket.MRGID}) : ${err.message}`,
@@ -1202,7 +1230,7 @@ export async function updateTicketAs(body, BASE_USRID) {
     }
   }
 
-  await services.markTicketSeen(BASE_USRID, ticket.TCKID, 5);
+  if (!automatic) await services.markTicketSeen(BASE_USRID, ticket.TCKID, 5);
 
   const newTicket = !body.SRVCHD
     ? utils.formatTicket(await services.getTicket(BASE_USRID, body.TCKNUM))
@@ -1223,7 +1251,10 @@ export async function updateTicketAs(body, BASE_USRID) {
   // Anti-spam : différé et regroupé par ticket plutôt qu'envoyé immédiatement
   // (cf. commentaire d'en-tête). `baseTicket` = état avant CETTE modification ;
   // sert de référence de comparaison si c'est le 1er événement du lot en cours.
-  scheduleTicketUpdateNotification(baseTicket, BASE_USRID);
+  await scheduleTicketUpdateNotification(
+    baseTicket,
+    automatic ? null : BASE_USRID,
+  );
 
   return newTicket;
 }
@@ -1264,6 +1295,46 @@ export async function deleteTicket(req) {
   });
 
   return { TCKID: ticket.TCKID, TCKCOD: ticket.TCKCOD };
+}
+
+/**
+ * Tâche quotidienne (cf. routes.js) : clôture les tickets résolus dont le
+ * délai fixé par leur service est écoulé (cf. services.getTicketsToAutoClose).
+ * Passe par updateTicketAs, avec l'accès du demandeur : historique, temps réel
+ * et mails d'une clôture manuelle, le demandeur étant prévenu lui aussi.
+ */
+export async function autoCloseResolvedTickets() {
+  const tickets = (await services.getTicketsToAutoClose()) ?? [];
+  if (!tickets.length) return { CLOSED: 0 };
+
+  const closedStatus = (await services.getStatuses()).find(
+    (s) => s.CODE === "CLSD",
+  );
+  if (!closedStatus) throw new Error("Statut « Clôturé » (CLSD) introuvable.");
+
+  let CLOSED = 0;
+  for (const { TCKCOD, CREUSR, AUTOCLSDAYS } of tickets) {
+    try {
+      await updateTicketAs(
+        {
+          TCKNUM: TCKCOD,
+          STSID: closedStatus.STSID,
+          CMNT: `Clôture automatique : ticket résolu depuis au moins ${AUTOCLSDAYS} jour${AUTOCLSDAYS > 1 ? "s" : ""}.`,
+        },
+        CREUSR,
+        { automatic: true },
+      );
+      CLOSED += 1;
+    } catch (err) {
+      logger.error(
+        `[TICKETING][AUTOCLOSE] Échec de la clôture automatique de ${TCKCOD} : ${err.message}`,
+      );
+    }
+  }
+  logger.info(
+    `[TICKETING][AUTOCLOSE] ${CLOSED}/${tickets.length} ticket(s) résolu(s) clôturé(s).`,
+  );
+  return { CLOSED };
 }
 
 export async function closeTicket(req) {
@@ -1538,7 +1609,7 @@ export async function mergeTickets(req) {
   // normal (cf. updateTicket) — `t` ici est l'état AVANT la fusion.
   for (const t of allTickets) {
     if (t.STS?.STSID !== targetSTSID) {
-      scheduleTicketUpdateNotification(t, USRID);
+      await scheduleTicketUpdateNotification(t, USRID);
     }
   }
 
@@ -1714,7 +1785,7 @@ export async function getServices() {
 }
 
 /**
- * Variante "administration" (ADMIN/SUPERADMIN/DEV, cf. requirePermission
+ * Variante "administration" (ADMIN/SUPERADMIN/DEV, cf. requireManager
  * sur la route GET /services/all) : renvoie tous les services, actifs et
  * inactifs, pour l'écran de gestion des services/paramètres.
  */
@@ -1746,6 +1817,40 @@ export async function updateService(req) {
     DESCR: body.DESCR ?? null,
     ACTIVE: body.ACTIVE !== undefined ? body.ACTIVE : true,
   });
+}
+
+/**
+ * Services dont l'utilisateur règle les délais de clôture : ceux dont il est
+ * membre, s'il est ADMIN ou plus (cf. utils.isTicketingManager). Vide sinon.
+ */
+export async function getMyServiceDelays(req) {
+  if (!utils.isTicketingManager(req?.payload)) return [];
+
+  const [delays, ids] = await Promise.all([
+    services.getServiceDelays(),
+    services.getUserServiceIds(req?.payload?.data?.id),
+  ]);
+  return delays.filter((s) => s.ACTIVE && ids.includes(s.SRVID));
+}
+
+/** Modifie les délais de clôture d'un de ces services. */
+export async function updateServiceDelays(req) {
+  const SRVID = parseInt(req.params.srvid, 10);
+  const body = v.serviceDelaysSchema.parse(
+    (await requestUtils.getRequestParams(req)).params,
+  );
+
+  const allowed = await getMyServiceDelays(req);
+  if (!allowed.some((s) => s.SRVID === SRVID)) {
+    const err = new Error(
+      "Seul un administrateur membre du service peut modifier ses délais de clôture.",
+    );
+    err.status = 403;
+    throw err;
+  }
+
+  await services.updateServiceDelays(SRVID, body);
+  return (await getMyServiceDelays(req)).find((s) => s.SRVID === SRVID);
 }
 
 export async function getServiceMembers(req) {
@@ -1820,7 +1925,7 @@ export async function createNote(req) {
   // Anti-spam : différé et regroupé par ticket + sens de notification plutôt
   // qu'envoyé immédiatement (cf. commentaire d'en-tête) — évite un email par
   // note si le même auteur en écrit plusieurs coup sur coup.
-  scheduleNoteNotification({ ticket: formattedTicket, note: newNote });
+  await scheduleNoteNotification({ ticket: formattedTicket, note: newNote });
 
   return newNote;
 }

@@ -26,7 +26,9 @@ Les tickets en cours sont affichés sur le tableau de bord sous forme de **Kanba
 - Les **membres d'un service** attribué au ticket peuvent le déplacer vers n'importe quel statut.
 - Le **demandeur** peut seulement faire basculer son ticket entre **Résolu** et **Clôturé** (par exemple pour confirmer que sa demande est réglée).
 - Mettre un ticket **En attente** demande un commentaire qui explique ce qui est attendu.
-- Un ticket **Clôturé** ou **Annulé** depuis plus d'un mois est **clôturé définitivement** : il quitte le Kanban pour la page « Tickets clôturés », en consultation seule.
+- Un ticket **Clôturé** ou **Annulé** depuis un certain temps est **clôturé définitivement** : il quitte le Kanban pour la page « Tickets clôturés », en consultation seule. Ce délai (30 jours par défaut) est fixé par le service principal du ticket.
+- Un service peut aussi faire **clôturer automatiquement** ses tickets **résolus** après un délai de son choix (désactivé par défaut). Une note ajoutée par le demandeur après la résolution empêche cette clôture.
+- Ces deux délais se règlent dans « Paramètres », onglet « Clôture », par les administrateurs membres du service. Ils valent pour tous les tickets de ce service, quel que soit le demandeur.
 - Un ticket **supprimé** ne peut plus être déplacé que vers « Annulé » par un membre du service.
 
 ## Création d'un ticket
