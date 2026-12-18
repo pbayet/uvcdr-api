@@ -1,4 +1,8 @@
 import { reverse } from "node:dns/promises";
+import { timingSafeEqual, createHash } from "node:crypto";
+import { ldapServiceSearch, escapeLdapFilterValue } from "../../core/services/ldap.service.js";
+import { getCachedResult } from "../../core/utils/request.utils.js";
+import { logger } from "../../config/logger.config.js";
 
 /* ─────────────────────────────────────────────
    CROISSANTAGE — Utilitaires (sans accès base)
@@ -65,4 +69,68 @@ export async function resolvePoste(ip, timeoutMs = 2000) {
 export function isJournalReader(payload, env = process.env) {
   const allowed = toList(env.CROISSANTAGE_PERMS || env.MODIFY_PERMS).map((p) => p.toUpperCase());
   return allowed.includes(String(payload?.permission || "").toUpperCase());
+}
+
+/* -------------------------------------------------------------------------- */
+/*                         RELAIS IIS (compte Windows)                        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Vrai si la requête porte la clé partagée avec le relais IIS
+ * (en-tête X-Croissantage-Key = CROISSANTAGE_RELAY_KEY). Sans clé configurée
+ * côté API, le relais est refusé. Comparaison à temps constant (empreintes).
+ */
+export function isTrustedRelay(req, env = process.env) {
+  const expected = String(env.CROISSANTAGE_RELAY_KEY || "");
+  const received = String(req.headers?.["x-croissantage-key"] || "");
+  if (expected.length < 16 || !received) return false;
+  const h = (v) => createHash("sha256").update(v).digest();
+  return timingSafeEqual(h(expected), h(received));
+}
+
+/** "UVCDR\\p.bayet" ou "p.bayet@uvcdr.fr" → "p.bayet" (sAMAccountName). */
+export function samAccountName(windowsUser) {
+  const v = String(windowsUser || "").trim();
+  if (!v) return null;
+  if (v.includes("\\")) return v.split("\\").pop() || null;
+  if (v.includes("@")) return v.split("@")[0] || null;
+  return v;
+}
+
+/**
+ * Email et nom complet du compte Windows dans l'AD (compte de service LDAP,
+ * base SEARCH_BASE). Mis en cache 1 h. Renvoie { USREMAIL, USRNAM }, à null
+ * si introuvable ou si l'annuaire ne répond pas (l'enregistrement se fait quand même).
+ */
+export async function lookupAdUser(windowsUser) {
+  const sam = samAccountName(windowsUser);
+  if (!sam) return { USREMAIL: null, USRNAM: null };
+
+  try {
+    return await getCachedResult(
+      `croissantage.ad.${sam.toLowerCase()}`,
+      async () => {
+        const entries = await ldapServiceSearch(process.env.SEARCH_BASE, {
+          scope: "sub",
+          filter: `(&(objectClass=user)(sAMAccountName=${escapeLdapFilterValue(sam)}))`,
+          attributes: ["mail", "displayName", "givenName", "sn"],
+          sizeLimit: 1,
+          paged: false,
+        });
+        const e = entries?.[0];
+        if (!e) return { USREMAIL: null, USRNAM: null };
+        const first = (v) => (Array.isArray(v) ? v[0] : v) || "";
+        const nom =
+          first(e.displayName) || `${first(e.givenName)} ${first(e.sn)}`.trim();
+        return {
+          USREMAIL: first(e.mail).slice(0, 254) || null,
+          USRNAM: nom.slice(0, 128) || null,
+        };
+      },
+      60 * 60 * 1000,
+    );
+  } catch (err) {
+    logger.warn(`[CROISSANTAGE] Recherche AD impossible pour ${sam} : ${err.message}`);
+    return { USREMAIL: null, USRNAM: null };
+  }
 }

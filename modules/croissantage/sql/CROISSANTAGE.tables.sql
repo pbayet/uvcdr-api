@@ -2,16 +2,18 @@
    CROISSANTAGE — journal des postes laissés déverrouillés
    Base : CROISSANTAGE — module API : modules/croissantage
 
-   La page de sensibilisation (dossier /croissantage du site IIS) appelle
-   POST /api/croissantage/public/events à son ouverture : une ligne par
-   poste « croissanté ».
+   La page de sensibilisation (application IIS /croissantage, authentification
+   Windows) appelle son relais enregistrer.ashx à son ouverture, qui transmet
+   le compte Windows à POST /api/croissantage/relay/events : une ligne par
+   poste « croissanté ». (POST /public/events reste possible, sans compte.)
 
    Tables :
-     CRSEVENTS   un croissantage = une ligne (date, poste, IP, navigateur)
+     CRSEVENTS   un croissantage = une ligne (date, poste, IP, compte, navigateur)
 
    Vues :
      V_CRSEVENTS    journal lisible (date / heure séparées), pour SSMS ou Excel
      V_CRSPARPOSTE  nombre de croissantages et dernier passage par poste
+     V_CRSPARUTILISATEUR  idem par utilisateur
 
    Script idempotent : relançable sans erreur (objets créés s'ils n'existent pas).
 ═══════════════════════════════════════════════════════════════ */
@@ -52,6 +54,8 @@ GO
    DNSNAM : nom DNS complet
    IPADDR : adresse IP du poste (IPv4 ou IPv6)
    USRAGT : navigateur (User-Agent)
+   USRWIN : compte Windows transmis par IIS (DOMAINE\identifiant), NULL sans relais
+   USREMAIL / USRNAM : email et nom complet retrouvés dans l'AD (LDAP)
 ─────────────────────────────────────────── */
 IF OBJECT_ID(N'dbo.CRSEVENTS', N'U') IS NULL
 BEGIN
@@ -67,6 +71,15 @@ BEGIN
         CONSTRAINT PK_CRSEVENTS PRIMARY KEY CLUSTERED (EVTID)
     );
 END
+GO
+
+/* Colonnes utilisateur (ajoutées en v2.22 : migration des bases existantes) */
+IF COL_LENGTH(N'dbo.CRSEVENTS', N'USRWIN') IS NULL
+    ALTER TABLE dbo.CRSEVENTS ADD USRWIN NVARCHAR(128) NULL;
+IF COL_LENGTH(N'dbo.CRSEVENTS', N'USREMAIL') IS NULL
+    ALTER TABLE dbo.CRSEVENTS ADD USREMAIL NVARCHAR(254) NULL;
+IF COL_LENGTH(N'dbo.CRSEVENTS', N'USRNAM') IS NULL
+    ALTER TABLE dbo.CRSEVENTS ADD USRNAM NVARCHAR(128) NULL;
 GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_CRSEVENTS_EVTDAT' AND object_id = OBJECT_ID(N'dbo.CRSEVENTS'))
@@ -88,6 +101,9 @@ SELECT
     ISNULL(e.POSTE, N'(inconnu)')     AS [Poste],
     e.DNSNAM                          AS [Nom DNS complet],
     e.IPADDR                          AS [Adresse IP],
+    e.USRNAM                          AS [Utilisateur],
+    e.USREMAIL                        AS [Email],
+    e.USRWIN                          AS [Compte Windows],
     e.USRAGT                          AS [Navigateur],
     e.EVTDAT
 FROM dbo.CRSEVENTS AS e;
@@ -104,8 +120,21 @@ FROM dbo.CRSEVENTS AS e
 GROUP BY ISNULL(e.POSTE, N'(inconnu)');
 GO
 
+CREATE OR ALTER VIEW dbo.V_CRSPARUTILISATEUR AS
+SELECT
+    COALESCE(e.USRNAM, e.USRWIN, N'(inconnu)')  AS [Utilisateur],
+    MAX(e.USREMAIL)                             AS [Email],
+    COUNT(*)                                    AS [Croissantages],
+    MIN(e.EVTDAT)                               AS [Premier],
+    MAX(e.EVTDAT)                               AS [Dernier],
+    MAX(e.POSTE)                                AS [Dernier poste]
+FROM dbo.CRSEVENTS AS e
+GROUP BY COALESCE(e.USRNAM, e.USRWIN, N'(inconnu)');
+GO
+
 /* Exemples :
    SELECT * FROM dbo.V_CRSEVENTS ORDER BY EVTDAT DESC;
    SELECT * FROM dbo.V_CRSPARPOSTE ORDER BY [Croissantages] DESC;
+   SELECT * FROM dbo.V_CRSPARUTILISATEUR ORDER BY [Croissantages] DESC;
    -- Fin de campagne (RGPD) : TRUNCATE TABLE dbo.CRSEVENTS;
 */

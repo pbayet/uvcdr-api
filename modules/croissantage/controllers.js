@@ -1,14 +1,23 @@
 import { z } from "zod";
 import * as services from "./services.js";
-import { clientIp, resolvePoste, isJournalReader } from "./utils.js";
+import {
+  clientIp,
+  resolvePoste,
+  isJournalReader,
+  isTrustedRelay,
+  lookupAdUser,
+} from "./utils.js";
 import * as requestUtils from "../../core/utils/request.utils.js";
 import { logger } from "../../config/logger.config.js";
 
 /* ─────────────────────────────────────────────
    CROISSANTAGE — Controllers
-   - PUBLIC : la page de sensibilisation enregistre le poste à son ouverture
-     (aucune connexion : le poste « croissanté » n'est pas forcément
-     connecté au portail).
+   - RELAIS : enregistrer.ashx (application IIS /croissantage, authentification
+     Windows) transmet le compte Windows, l'IP et le navigateur du poste,
+     avec la clé partagée CROISSANTAGE_RELAY_KEY. L'API complète avec le nom
+     du poste (DNS inverse), l'email et le nom (AD).
+   - PUBLIC : même enregistrement sans compte Windows (page appelant l'API
+     directement, sans relais).
    - JOURNAL : réservé aux profils gestionnaires (cf. utils.isJournalReader).
 ───────────────────────────────────────────── */
 
@@ -23,6 +32,7 @@ const journalSchema = z.object({
   FROM: dateStr,
   TO: dateStr,
   POSTE: z.string().trim().min(1).max(64).optional(),
+  USER: z.string().trim().min(1).max(254).optional(),
   LIMIT: z.coerce.number().int().min(1).max(10000).optional(),
 });
 
@@ -56,6 +66,40 @@ export async function createEvent(req) {
   return { ...saved, POSTE, DNSNAM, IPADDR };
 }
 
+/** POST /relay/events — appelé par enregistrer.ashx (serveur IIS), jamais par un navigateur. */
+const relaySchema = z.object({
+  IPADDR: z.string().trim().max(45).optional(),
+  USRWIN: z.string().trim().max(128).optional(),
+  USRAGT: z.string().trim().max(512).optional(),
+});
+
+export async function createRelayEvent(req) {
+  if (!isTrustedRelay(req)) throw new Error("ACCESS_DENIED_WO_LOGOUT");
+
+  const body = relaySchema.parse(req.body || {});
+  const IPADDR = (body.IPADDR || "").replace(/^::ffff:/, "") || null;
+  const USRWIN = body.USRWIN || null;
+  const USRAGT = body.USRAGT || null;
+
+  const [{ POSTE, DNSNAM }, { USREMAIL, USRNAM }] = await Promise.all([
+    resolvePoste(IPADDR),
+    lookupAdUser(USRWIN),
+  ]);
+
+  const saved = await services.createEvent(
+    { POSTE, DNSNAM, IPADDR, USRAGT, USRWIN, USREMAIL, USRNAM },
+    { dedupMinutes: DEDUP_MINUTES },
+  );
+
+  if (!saved.duplicate) {
+    logger.info(
+      `[CROISSANTAGE] Poste ${POSTE || "(inconnu)"} | IP ${IPADDR} | ${USRWIN || "compte inconnu"} | EVTID ${saved.EVTID}`,
+    );
+  }
+
+  return { ...saved, POSTE, DNSNAM, IPADDR, USRWIN, USREMAIL, USRNAM };
+}
+
 /* -------------------------------------------------------------------------- */
 /*                                   JOURNAL                                  */
 /* -------------------------------------------------------------------------- */
@@ -66,9 +110,13 @@ export async function getEvents(req) {
   return services.getEvents(await params(req, journalSchema));
 }
 
-/** GET /stats ?FROM&TO */
+/** GET /stats ?FROM&TO — synthèse par poste et par utilisateur. */
 export async function getStats(req) {
   assertJournalReader(req);
   const { FROM, TO } = await params(req, journalSchema);
-  return services.getStatsByPoste({ FROM, TO });
+  const [byPoste, byUser] = await Promise.all([
+    services.getStatsByPoste({ FROM, TO }),
+    services.getStatsByUser({ FROM, TO }),
+  ]);
+  return { byPoste, byUser };
 }

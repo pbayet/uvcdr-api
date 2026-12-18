@@ -12,9 +12,14 @@ import * as controllers from "./controllers.js";
                                          — même IP déjà vue il y a moins de
                                            CROISSANTAGE_DEDUP_MINUTES (2) : ignoré
 
+   RELAIS (en-tête X-Croissantage-Key = CROISSANTAGE_RELAY_KEY, pas de jeton)
+   POST   /relay/events                  appelé par enregistrer.ashx (IIS, auth
+                                         Windows) : { IPADDR, USRWIN, USRAGT } ;
+                                         l'API ajoute poste (DNS) + email/nom (AD)
+
    JOURNAL (authVerifyMiddleware + PRMNAM ∈ CROISSANTAGE_PERMS / MODIFY_PERMS)
-   GET    /events   ?FROM&TO&POSTE&LIMIT journal, plus récent d'abord
-   GET    /stats    ?FROM&TO             synthèse par poste
+   GET    /events   ?FROM&TO&POSTE&USER&LIMIT  journal, plus récent d'abord
+   GET    /stats    ?FROM&TO             synthèse par poste et par utilisateur
 ───────────────────────────────────────────── */
 
 const router = express.Router();
@@ -31,6 +36,7 @@ function route(method, path, handler, { auth = true } = {}) {
 }
 
 route("post", "/public/events", controllers.createEvent, { auth: false });
+route("post", "/relay/events", controllers.createRelayEvent, { auth: false });
 
 route("get", "/events", controllers.getEvents);
 route("get", "/stats", controllers.getStats);
