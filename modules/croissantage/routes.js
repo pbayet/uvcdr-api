@@ -16,6 +16,11 @@ import * as controllers from "./controllers.js";
    POST   /relay/events                  appelé par enregistrer.ashx (IIS, auth
                                          Windows) : { IPADDR, USRWIN, USRAGT } ;
                                          l'API ajoute poste (DNS) + email/nom (AD)
+   POST   /relay/directory               { USRWIN, CLIENT: '{"Q":"dup"}' } :
+                                         utilisateurs actifs et groupes avec email
+   POST   /relay/mail                    { USRWIN, CLIENT: '{"EVTID":1,"RECIPIENTS":[...]}' } :
+                                         email « c'est moi qui offre les croissants »
+                                         au nom de USRWIN (1 par croissantage)
 
    JOURNAL (authVerifyMiddleware + PRMNAM ∈ CROISSANTAGE_PERMS / MODIFY_PERMS)
    GET    /events   ?FROM&TO&POSTE&USER&LIMIT  journal, plus récent d'abord
@@ -37,6 +42,8 @@ function route(method, path, handler, { auth = true } = {}) {
 
 route("post", "/public/events", controllers.createEvent, { auth: false });
 route("post", "/relay/events", controllers.createRelayEvent, { auth: false });
+route("post", "/relay/directory", controllers.searchRelayDirectory, { auth: false });
+route("post", "/relay/mail", controllers.sendCroissantsMail, { auth: false });
 
 route("get", "/events", controllers.getEvents);
 route("get", "/stats", controllers.getStats);

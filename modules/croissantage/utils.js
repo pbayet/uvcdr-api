@@ -134,3 +134,88 @@ export async function lookupAdUser(windowsUser) {
     return { USREMAIL: null, USRNAM: null };
   }
 }
+
+/* -------------------------------------------------------------------------- */
+/*                 ANNUAIRE (destinataires de l'email croissants)             */
+/* -------------------------------------------------------------------------- */
+
+// Utilisateurs actifs (bit 2 de userAccountControl = compte désactivé) et
+// groupes, les uns comme les autres avec une adresse email.
+const AD_USER_FILTER =
+  "(&(objectCategory=person)(objectClass=user)(mail=*)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))";
+const AD_GROUP_FILTER = "(&(objectClass=group)(mail=*))";
+const AD_ATTRIBUTES = ["mail", "displayName", "cn", "objectClass", "department", "title", "description"];
+
+/** Bases LDAP parcourues : CROISSANTAGE_AD_BASES (liste « ; »), sinon SEARCH_BASE. */
+export function adBases(env = process.env) {
+  const list = String(env.CROISSANTAGE_AD_BASES || "")
+    .split(";")
+    .map((v) => v.trim())
+    .filter(Boolean);
+  return list.length ? list : [env.SEARCH_BASE].filter(Boolean);
+}
+
+function first(v) {
+  return String((Array.isArray(v) ? v[0] : v) || "");
+}
+
+/** Entrée LDAP → { TYPE: "user" | "group", NAME, EMAIL, INFO }. */
+export function toDirectoryEntry(e) {
+  const classes = [].concat(e.objectClass || []).map((c) => String(c).toLowerCase());
+  const TYPE = classes.includes("group") ? "group" : "user";
+  const EMAIL = first(e.mail).trim().toLowerCase();
+  const NAME = first(e.displayName) || first(e.cn) || EMAIL;
+  const INFO =
+    TYPE === "group"
+      ? first(e.description) || "Groupe"
+      : [first(e.title), first(e.department)].filter(Boolean).join(" · ");
+  return { TYPE, NAME: NAME.slice(0, 128), EMAIL, INFO: INFO.slice(0, 128) };
+}
+
+async function searchBases(filter, limit) {
+  const results = await Promise.all(
+    adBases().map((base) =>
+      ldapServiceSearch(base, {
+        scope: "sub",
+        filter,
+        attributes: AD_ATTRIBUTES,
+        paged: { pageSize: 200 },
+      }),
+    ),
+  );
+  const byMail = new Map();
+  for (const e of results.flat().map(toDirectoryEntry)) {
+    if (e.EMAIL && !byMail.has(e.EMAIL)) byMail.set(e.EMAIL, e);
+  }
+  return [...byMail.values()].slice(0, limit);
+}
+
+/**
+ * Recherche d'utilisateurs actifs et de groupes avec email dont le nom, le
+ * prénom, l'email ou l'identifiant commence par `q` (ou dont le nom affiché
+ * le contient). Résultats triés : utilisateurs puis groupes, par nom.
+ */
+export async function searchDirectory(q, limit = 15) {
+  const v = escapeLdapFilterValue(String(q || "").trim());
+  if (v.length < 2) return [];
+  const match =
+    `(|(displayName=*${v}*)(givenName=${v}*)(sn=${v}*)(mail=${v}*)(sAMAccountName=${v}*)(cn=${v}*))`;
+  const entries = await searchBases(`(&(|${AD_USER_FILTER}${AD_GROUP_FILTER})${match})`, 200);
+  return entries
+    .sort((a, b) => (a.TYPE === b.TYPE ? a.NAME.localeCompare(b.NAME, "fr") : a.TYPE === "user" ? -1 : 1))
+    .slice(0, limit);
+}
+
+/**
+ * Vérifie que chaque adresse est celle d'un utilisateur actif ou d'un groupe
+ * de l'annuaire (jamais une adresse libre saisie dans la page). Renvoie les
+ * entrées trouvées ; lève CRS_MAIL_RECIPIENT_INVALID s'il en manque une.
+ */
+export async function resolveRecipients(emails) {
+  const wanted = [...new Set(emails.map((m) => String(m).trim().toLowerCase()))];
+  const or = wanted.map((m) => `(mail=${escapeLdapFilterValue(m)})`).join("");
+  const found = await searchBases(`(&(|${AD_USER_FILTER}${AD_GROUP_FILTER})(|${or}))`, wanted.length);
+  const known = new Map(found.map((e) => [e.EMAIL, e]));
+  if (wanted.some((m) => !known.has(m))) throw new Error("CRS_MAIL_RECIPIENT_INVALID");
+  return wanted.map((m) => known.get(m));
+}

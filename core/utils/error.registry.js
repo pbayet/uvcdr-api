@@ -972,6 +972,40 @@ export const ERROR_REGISTRY = {
     HTTP_RESPONSE_CODE: 404,
   },
 
+  // ---------------------------------------------------------------------
+  // 2000 — Croissantage (modules/croissantage)
+  // ---------------------------------------------------------------------
+
+  CRS_MAIL_TARGET_UNKNOWN: {
+    CODE: 2001,
+    MESSAGE: { en: "Sender has no email", fr: "Expéditeur sans email" },
+    DESCRIPTION: {
+      en: "The Windows account of this computer has no email address in Active Directory.",
+      fr: "Le compte Windows de ce poste n'a pas d'adresse email dans l'Active Directory.",
+    },
+    HTTP_RESPONSE_CODE: 422,
+  },
+
+  CRS_MAIL_EVENT_INVALID: {
+    CODE: 2002,
+    MESSAGE: { en: "Email already sent or expired", fr: "Email déjà envoyé ou expiré" },
+    DESCRIPTION: {
+      en: "The croissants email has already been sent for this event, or the event is too old or belongs to another account.",
+      fr: "L'email croissants a déjà été envoyé pour ce croissantage, ou celui-ci est trop ancien ou appartient à un autre compte.",
+    },
+    HTTP_RESPONSE_CODE: 409,
+  },
+
+  CRS_MAIL_RECIPIENT_INVALID: {
+    CODE: 2003,
+    MESSAGE: { en: "Unknown recipient", fr: "Destinataire inconnu" },
+    DESCRIPTION: {
+      en: "Every recipient must be an active user or a group of the directory.",
+      fr: "Chaque destinataire doit être un utilisateur actif ou un groupe de l'annuaire.",
+    },
+    HTTP_RESPONSE_CODE: 400,
+  },
+
   INTERNAL_ERROR: {
     CODE: 9999,
     MESSAGE: { en: "Internal server error", fr: "Erreur interne du serveur" },

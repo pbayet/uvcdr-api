@@ -56,6 +56,9 @@ GO
    USRAGT : navigateur (User-Agent)
    USRWIN : compte Windows transmis par IIS (DOMAINE\identifiant), NULL sans relais
    USREMAIL / USRNAM : email et nom complet retrouvés dans l'AD (LDAP)
+   MAILDAT / MAILTO  : email « c'est moi qui paie les croissants » envoyé au nom
+                       de USREMAIL depuis la page (date, destinataires) — un seul
+                       par croissantage
 ─────────────────────────────────────────── */
 IF OBJECT_ID(N'dbo.CRSEVENTS', N'U') IS NULL
 BEGIN
@@ -82,6 +85,13 @@ IF COL_LENGTH(N'dbo.CRSEVENTS', N'USRNAM') IS NULL
     ALTER TABLE dbo.CRSEVENTS ADD USRNAM NVARCHAR(128) NULL;
 GO
 
+/* Email d'annonce des croissants (ajouté en v2.23) */
+IF COL_LENGTH(N'dbo.CRSEVENTS', N'MAILDAT') IS NULL
+    ALTER TABLE dbo.CRSEVENTS ADD MAILDAT DATETIME2(0) NULL;
+IF COL_LENGTH(N'dbo.CRSEVENTS', N'MAILTO') IS NULL
+    ALTER TABLE dbo.CRSEVENTS ADD MAILTO NVARCHAR(4000) NULL;
+GO
+
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_CRSEVENTS_EVTDAT' AND object_id = OBJECT_ID(N'dbo.CRSEVENTS'))
     CREATE INDEX IX_CRSEVENTS_EVTDAT ON dbo.CRSEVENTS (EVTDAT DESC);
 GO
@@ -105,6 +115,8 @@ SELECT
     e.USREMAIL                        AS [Email],
     e.USRWIN                          AS [Compte Windows],
     e.USRAGT                          AS [Navigateur],
+    e.MAILDAT                         AS [Email croissants envoyé le],
+    e.MAILTO                          AS [Email croissants destinataires],
     e.EVTDAT
 FROM dbo.CRSEVENTS AS e;
 GO

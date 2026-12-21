@@ -41,6 +41,7 @@ const relaySchema = z
     cc: recipients.optional(),
     bcc: recipients.optional(),
     from: z.string().trim().min(1).max(320).optional(),
+    replyTo: z.string().trim().min(1).max(320).optional(),
     subject: z.string().min(1).max(998),
     html: z.string().optional(),
     text: z.string().optional(),

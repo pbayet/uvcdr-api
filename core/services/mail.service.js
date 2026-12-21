@@ -543,6 +543,7 @@ async function sendViaRelay(message) {
  * @param {string} [options.html]
  * @param {string} [options.text]
  * @param {string} [options.from] - par défaut EMAIL_FROM (env) ou noreply@union-vignerons.com
+ * @param {string} [options.replyTo] - adresse de réponse (en-tête Reply-To)
  * @param {string|string[]} [options.cc]
  * @param {string|string[]} [options.bcc]
  * @param {Array} [options.attachments] - format nodemailer standard
@@ -556,6 +557,7 @@ export async function sendMail({
   html,
   text,
   from,
+  replyTo,
   cc,
   bcc,
   attachments,
@@ -579,6 +581,7 @@ export async function sendMail({
 
   const message = {
     from: from || DEFAULT_FROM,
+    replyTo,
     to,
     cc,
     bcc,
@@ -655,6 +658,7 @@ export async function sendTemplatedMail({
   subject,
   data = {},
   from,
+  replyTo,
   cc,
   bcc,
   attachments,
@@ -677,6 +681,7 @@ export async function sendTemplatedMail({
     subject,
     html,
     from,
+    replyTo,
     cc,
     bcc,
     attachments,
