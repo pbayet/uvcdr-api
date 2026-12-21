@@ -19,7 +19,15 @@ const SQL_NOW_PARIS =
  * Renvoie { EVTID, EVTDAT, duplicate }.
  */
 export async function createEvent(
-  { POSTE, DNSNAM, IPADDR, USRAGT, USRWIN = null, USREMAIL = null, USRNAM = null },
+  {
+    POSTE,
+    DNSNAM,
+    IPADDR,
+    USRAGT,
+    USRWIN = null,
+    USREMAIL = null,
+    USRNAM = null,
+  },
   { dedupMinutes = 2 } = {},
 ) {
   const result = await runQuery({
