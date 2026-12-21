@@ -1,6 +1,7 @@
 import { reverse } from "node:dns/promises";
 import { timingSafeEqual, createHash } from "node:crypto";
 import { ldapServiceSearch, escapeLdapFilterValue } from "../../core/services/ldap.service.js";
+import { graphRequest } from "../../core/services/outlook.service.js";
 import { getCachedResult } from "../../core/utils/request.utils.js";
 import { logger } from "../../config/logger.config.js";
 
@@ -190,32 +191,120 @@ async function searchBases(filter, limit) {
   return [...byMail.values()].slice(0, limit);
 }
 
+/* ── Microsoft 365 (Graph) ──────────────────────────────────────────────────
+   Boîtes partagées, groupes Microsoft 365 et listes de distribution créés
+   directement dans le cloud n'existent pas dans l'AD local : on les cherche
+   dans Entra ID via Graph (App Registration AZURE_*, permissions APPLICATION
+   User.Read.All et Group.Read.All). Utilisateurs : seulement ceux créés dans le
+   cloud (les comptes synchronisés viennent de l'AD, avec son filtre « actif ») ;
+   les boîtes partagées ont un compte désactivé, on ne filtre donc pas
+   accountEnabled. Invités exclus. Groupes : seulement ceux avec email.
+   Graph indisponible ou non configuré : on garde les seuls résultats AD.
+   CROISSANTAGE_GRAPH="false" désactive cette recherche. */
+
+const GRAPH_USER_SELECT = "displayName,mail,jobTitle,department,onPremisesSyncEnabled,userType";
+const GRAPH_GROUP_SELECT = "displayName,mail,description,mailEnabled";
+
+function graphEnabled(env = process.env) {
+  return String(env.CROISSANTAGE_GRAPH || "true").toLowerCase() !== "false";
+}
+
+/** Objet Graph (user/group) → entrée d'annuaire, ou null s'il est hors périmètre. */
+export function fromGraph(o, TYPE) {
+  const EMAIL = String(o?.mail || "").trim().toLowerCase();
+  if (!EMAIL) return null;
+  if (TYPE === "user" && (o.onPremisesSyncEnabled === true || o.userType === "Guest")) return null;
+  if (TYPE === "group" && o.mailEnabled === false) return null;
+  const NAME = String(o.displayName || EMAIL);
+  const INFO =
+    TYPE === "group"
+      ? String(o.description || "Groupe")
+      : [o.jobTitle, o.department].filter(Boolean).join(" · ");
+  return { TYPE, NAME: NAME.slice(0, 128), EMAIL, INFO: INFO.slice(0, 128) };
+}
+
+async function graphCall(path, headers) {
+  if (!graphEnabled()) return [];
+  try {
+    const res = await graphRequest("GET", path, undefined, headers);
+    return res?.value || [];
+  } catch (err) {
+    logger.warn(`[CROISSANTAGE] Recherche Microsoft 365 impossible : ${err.message}`);
+    return [];
+  }
+}
+
+async function searchGraph(q) {
+  // Mots de recherche Graph entre guillemets : on retire " et \ de la saisie.
+  const v = String(q).replace(/["\\]/g, "").trim();
+  if (v.length < 2) return [];
+  const eventual = { ConsistencyLevel: "eventual" };
+  const userSearch = encodeURIComponent(`"displayName:${v}" OR "mail:${v}"`);
+  const groupSearch = encodeURIComponent(`"displayName:${v}"`);
+  const [users, groups] = await Promise.all([
+    graphCall(`/users?$search=${userSearch}&$select=${GRAPH_USER_SELECT}&$top=50&$count=true`, eventual),
+    graphCall(`/groups?$search=${groupSearch}&$select=${GRAPH_GROUP_SELECT}&$top=50&$count=true`, eventual),
+  ]);
+  return [
+    ...users.map((u) => fromGraph(u, "user")),
+    ...groups.map((g) => fromGraph(g, "group")),
+  ].filter(Boolean);
+}
+
+async function graphByMail(emails) {
+  if (!emails.length) return [];
+  const list = emails.map((m) => `'${m.replace(/'/g, "''")}'`).join(",");
+  const filter = encodeURIComponent(`mail in (${list})`);
+  const [users, groups] = await Promise.all([
+    graphCall(`/users?$filter=${filter}&$select=${GRAPH_USER_SELECT}`),
+    graphCall(`/groups?$filter=${filter}&$select=${GRAPH_GROUP_SELECT}`),
+  ]);
+  return [
+    ...users.map((u) => fromGraph(u, "user")),
+    ...groups.map((g) => fromGraph(g, "group")),
+  ].filter(Boolean);
+}
+
+/** Fusionne par email, la première source gagne (AD avant Microsoft 365). */
+function mergeByMail(...lists) {
+  const byMail = new Map();
+  for (const e of lists.flat()) if (e?.EMAIL && !byMail.has(e.EMAIL)) byMail.set(e.EMAIL, e);
+  return [...byMail.values()];
+}
+
 /**
  * Recherche d'utilisateurs actifs et de groupes avec email dont le nom, le
  * prénom, l'email ou l'identifiant commence par `q` (ou dont le nom affiché
- * le contient). Résultats triés : utilisateurs puis groupes, par nom.
+ * le contient), dans l'AD local puis Microsoft 365.
+ * Résultats triés : utilisateurs puis groupes, par nom.
  */
 export async function searchDirectory(q, limit = 15) {
-  const v = escapeLdapFilterValue(String(q || "").trim());
+  const raw = String(q || "").trim();
+  const v = escapeLdapFilterValue(raw);
   if (v.length < 2) return [];
   const match =
     `(|(displayName=*${v}*)(givenName=${v}*)(sn=${v}*)(mail=${v}*)(sAMAccountName=${v}*)(cn=${v}*))`;
-  const entries = await searchBases(`(&(|${AD_USER_FILTER}${AD_GROUP_FILTER})${match})`, 200);
-  return entries
+  const [ad, cloud] = await Promise.all([
+    searchBases(`(&(|${AD_USER_FILTER}${AD_GROUP_FILTER})${match})`, 200),
+    searchGraph(raw),
+  ]);
+  return mergeByMail(ad, cloud)
     .sort((a, b) => (a.TYPE === b.TYPE ? a.NAME.localeCompare(b.NAME, "fr") : a.TYPE === "user" ? -1 : 1))
     .slice(0, limit);
 }
 
 /**
  * Vérifie que chaque adresse est celle d'un utilisateur actif ou d'un groupe
- * de l'annuaire (jamais une adresse libre saisie dans la page). Renvoie les
- * entrées trouvées ; lève CRS_MAIL_RECIPIENT_INVALID s'il en manque une.
+ * de l'annuaire (AD local, sinon Microsoft 365 — jamais une adresse libre
+ * saisie dans la page). Renvoie les entrées trouvées ; lève
+ * CRS_MAIL_RECIPIENT_INVALID s'il en manque une.
  */
 export async function resolveRecipients(emails) {
   const wanted = [...new Set(emails.map((m) => String(m).trim().toLowerCase()))];
   const or = wanted.map((m) => `(mail=${escapeLdapFilterValue(m)})`).join("");
-  const found = await searchBases(`(&(|${AD_USER_FILTER}${AD_GROUP_FILTER})(|${or}))`, wanted.length);
-  const known = new Map(found.map((e) => [e.EMAIL, e]));
+  const ad = await searchBases(`(&(|${AD_USER_FILTER}${AD_GROUP_FILTER})(|${or}))`, wanted.length);
+  const missing = wanted.filter((m) => !ad.some((e) => e.EMAIL === m));
+  const known = new Map(mergeByMail(ad, await graphByMail(missing)).map((e) => [e.EMAIL, e]));
   if (wanted.some((m) => !known.has(m))) throw new Error("CRS_MAIL_RECIPIENT_INVALID");
   return wanted.map((m) => known.get(m));
 }
