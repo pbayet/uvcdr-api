@@ -12,6 +12,9 @@ vi.mock("../../../../core/services/ldap.service.js", async (orig) => ({
   ...(await orig()),
   ldapServiceSearch: vi.fn(),
 }));
+vi.mock("../../../../core/services/outlook.service.js", () => ({
+  graphRequest: vi.fn().mockResolvedValue({ value: [] }),
+}));
 vi.mock("../../../../core/services/mail.service.js", () => ({
   sendTemplatedMail: vi.fn().mockResolvedValue({ messageId: "m1" }),
 }));
@@ -22,6 +25,7 @@ vi.mock("../../../../core/utils/request.utils.js", () => ({
 
 const services = await import("../../../../modules/croissantage/services.js");
 const { ldapServiceSearch } = await import("../../../../core/services/ldap.service.js");
+const { graphRequest } = await import("../../../../core/services/outlook.service.js");
 const { sendTemplatedMail } = await import("../../../../core/services/mail.service.js");
 const controllers = await import("../../../../modules/croissantage/controllers.js");
 const utils = await import("../../../../modules/croissantage/utils.js");
@@ -45,6 +49,8 @@ beforeEach(() => {
   process.env.CROISSANTAGE_RELAY_KEY = KEY;
   delete process.env.CROISSANTAGE_MAIL_FROM;
   services.releaseMail.mockResolvedValue();
+  graphRequest.mockResolvedValue({ value: [] });
+  delete process.env.CROISSANTAGE_GRAPH;
   sendTemplatedMail.mockResolvedValue({ messageId: "m1" });
 });
 
@@ -169,5 +175,74 @@ describe("croissantage :: searchDirectory", () => {
   it("ne cherche pas en dessous de 2 caractères", async () => {
     expect(await utils.searchDirectory("a")).toEqual([]);
     expect(ldapServiceSearch).not.toHaveBeenCalled();
+    expect(graphRequest).not.toHaveBeenCalled();
+  });
+
+  it("ajoute boîtes partagées et groupes Microsoft 365, sans doublon AD", async () => {
+    mockLdap([adUser("service.qualite@x.fr", "Service Qualité")]);
+    graphRequest.mockImplementation(async (_m, path) =>
+      path.startsWith("/users")
+        ? { value: [
+            { mail: "service-communication@x.fr", displayName: "Service Communication", accountEnabled: false },
+            { mail: "service.qualite@x.fr", displayName: "Doublon synchronisé", onPremisesSyncEnabled: true },
+            { mail: "invite@ext.com", displayName: "Service invité", userType: "Guest" },
+          ] }
+        : { value: [
+            { mail: "SERVICECOMPTA@x.fr", displayName: "SERVICE COMPTA", mailEnabled: true },
+            { mail: null, displayName: "Service sans email", mailEnabled: false },
+          ] },
+    );
+
+    const res = await utils.searchDirectory("service");
+
+    expect(res.map((r) => r.EMAIL)).toEqual([
+      "service-communication@x.fr", "service.qualite@x.fr", "servicecompta@x.fr",
+    ]);
+    expect(res.find((r) => r.EMAIL === "service.qualite@x.fr").NAME).toBe("Service Qualité");
+    expect(graphRequest.mock.calls[0][3]).toEqual({ ConsistencyLevel: "eventual" });
+    expect(decodeURIComponent(graphRequest.mock.calls[0][1])).toContain('"displayName:service"');
+  });
+
+  it("garde les résultats AD si Microsoft 365 ne répond pas", async () => {
+    mockLdap([adUser("a@x.fr", "Alice")]);
+    graphRequest.mockRejectedValue(new Error("OUTLOOK_GRAPH_ERROR"));
+    expect((await utils.searchDirectory("al")).map((r) => r.EMAIL)).toEqual(["a@x.fr"]);
+  });
+
+  it("CROISSANTAGE_GRAPH=false : AD seul", async () => {
+    process.env.CROISSANTAGE_GRAPH = "false";
+    mockLdap([]);
+    await utils.searchDirectory("service");
+    expect(graphRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe("croissantage :: resolveRecipients", () => {
+  it("cherche dans Microsoft 365 seulement les adresses absentes de l'AD", async () => {
+    mockLdap([adUser("a@x.fr", "A")]);
+    graphRequest.mockImplementation(async (_m, path) =>
+      path.startsWith("/groups")
+        ? { value: [{ mail: "Service-Com@x.fr", displayName: "Service Com", mailEnabled: true }] }
+        : { value: [] },
+    );
+
+    const res = await utils.resolveRecipients(["a@x.fr", "service-com@x.fr"]);
+
+    expect(res.map((r) => r.TYPE)).toEqual(["user", "group"]);
+    const filter = decodeURIComponent(graphRequest.mock.calls[0][1]);
+    expect(filter).toContain("mail in ('service-com@x.fr')");
+    expect(filter).not.toContain("a@x.fr");
+  });
+
+  it("n'appelle pas Graph si tout est dans l'AD", async () => {
+    mockLdap([adUser("a@x.fr", "A")]);
+    await utils.resolveRecipients(["a@x.fr"]);
+    expect(graphRequest).not.toHaveBeenCalled();
+  });
+
+  it("échappe l'apostrophe et refuse une adresse inconnue partout", async () => {
+    mockLdap([]);
+    await expect(utils.resolveRecipients(["o'brien@x.fr"])).rejects.toThrow("CRS_MAIL_RECIPIENT_INVALID");
+    expect(decodeURIComponent(graphRequest.mock.calls[0][1])).toContain("'o''brien@x.fr'");
   });
 });

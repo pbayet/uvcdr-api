@@ -144,13 +144,17 @@ async function getAccessToken() {
  * erreurs Graph (4xx/5xx) sont remontées avec le code d'erreur Graph en
  * cause (`err.cause.graphCode`) pour permettre à l'appelant de distinguer
  * ex. "ErrorInvalidUser" (mailbox inconnue) d'un vrai souci de config.
+ *
+ * Exportée pour les lectures d'annuaire (ex: croissantage, /users et /groups) ;
+ * `headers` ajoute des en-têtes, ex. { ConsistencyLevel: "eventual" } pour $search.
  */
-async function graphRequest(method, path, body) {
+export async function graphRequest(method, path, body, headers = {}) {
   const accessToken = await getAccessToken();
 
   const response = await fetch(`${GRAPH_BASE_URL}${path}`, {
     method,
     headers: {
+      ...headers,
       Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/json",
     },
