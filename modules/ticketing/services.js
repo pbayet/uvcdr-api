@@ -1629,6 +1629,9 @@ export async function getPriorities() {
 }
 
 export async function getNote({ USRID, NTEID }) {
+  // SELECT_TICKETS attend @SRVDELAYS/@DEFCLSDAYS (cf. CLSDAT) : sans eux,
+  // OPENJSON(@SRVDELAYS) fait échouer la requête ("Incorrect syntax near ')'").
+  const delayInputs = await getDefinitiveCloseInputs();
   const result = await runQuery({
     moduleUrl: import.meta.url,
     query: `${SELECT_TICKETS} AND n.NTEID = @NTEID ORDER BY n.CREDAT ASC`,
@@ -1636,6 +1639,7 @@ export async function getNote({ USRID, NTEID }) {
       USRID: { type: sql.Int, value: USRID },
       NTEID: { type: sql.Int, value: NTEID },
       CODE: { type: sql.NVarChar, value: null },
+      ...delayInputs,
     },
   });
   return result.recordset;

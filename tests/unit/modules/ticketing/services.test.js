@@ -115,11 +115,14 @@ describe("modules/ticketing/services :: notes", () => {
     expect(result).toEqual({ NTEID: 55 });
   });
 
-  it("getNote transmet NTEID et USRID", async () => {
+  it("getNote transmet NTEID, USRID et les délais requis par SELECT_TICKETS", async () => {
     runQuery.mockResolvedValue({ recordset: [] });
     await services.getNote({ USRID: 1, NTEID: 55 });
-    const [args] = runQuery.mock.calls[0];
+    const args = runQuery.mock.calls.at(-1)[0];
     expect(args.inputs.NTEID.value).toBe(55);
+    expect(args.inputs.USRID.value).toBe(1);
+    expect(args.inputs.SRVDELAYS).toBeDefined();
+    expect(args.inputs.DEFCLSDAYS).toBeDefined();
   });
 
   it("updateNote et deleteNote ne lèvent pas et transmettent les bons identifiants", async () => {
