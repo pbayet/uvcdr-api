@@ -37,7 +37,7 @@ SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;
 GO
 
-/* Compte applicatif de l'API (cf. DB_USER dans config/env/*.env) */
+/* Compte applicatif de l'API (cf. DB_USER dans config/env/<environnement>.env) */
 IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'UVCDR_User')
    AND NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'UVCDR_User')
 BEGIN
