@@ -430,6 +430,12 @@ export const ROUTES_TO_SAVE_IN_BASE = [
   },
   {
     method: "PUT",
+    route: "/api/procs/versions/:verid/file",
+    appcode: "PROCS",
+    comment: "Remplacement du fichier d'une version de procédure",
+  },
+  {
+    method: "PUT",
     route: "/api/procs/versions/:verid/restore",
     appcode: "PROCS",
     comment: "Retour à une version antérieure d'une procédure",

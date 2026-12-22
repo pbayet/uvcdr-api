@@ -98,6 +98,7 @@ route("put", "/procedures/:prcid/acknowledge", controllers.acknowledgeProcedure)
 route("post", "/procedures/:prcid/versions", singleFile, controllers.addVersion);
 
 /* ── Versions ─────────────────────────────── */
+route("put", "/versions/:verid/file", singleFile, controllers.replaceVersionFile);
 route("put", "/versions/:verid/restore", controllers.restoreVersion);
 route("put", "/versions/:verid/reindex", controllers.reindexVersion);
 

@@ -150,7 +150,7 @@ GO
 /* ───────────────────────────────────────────
    Journal de traçabilité
    ACTION : CREATE, UPDATE, NEW_VERSION, RESTORE_VERSION, PUBLISH, UNPUBLISH,
-            ARCHIVE, DELETE, REINDEX
+            ARCHIVE, DELETE, RESTORE, REINDEX, REPLACE_FILE
    DETAILS : JSON (champs modifiés avant/après, version, commentaire…)
 ─────────────────────────────────────────── */
 IF OBJECT_ID(N'dbo.PROCHISTORY', N'U') IS NULL

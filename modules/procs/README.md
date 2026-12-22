@@ -63,13 +63,19 @@ Extraction (`extract.js`, en arrière-plan après l'envoi, évènement
 `procs.procedure.updated` à la fin) : PDF via `unpdf`, DOCX/ODT en lecture
 XML directe, DOC/RTF via LibreOffice. Un PDF scanné sans couche texte donne
 `TEXTSTATUS = EMPTY` (seules ses métadonnées sont cherchables).
-`PUT /versions/:verid/reindex` relance l'extraction.
+`PUT /versions/:verid/reindex` relance l'extraction. Avec `APPLY=true` sur une
+version qui n'est pas en vigueur, son texte est aussi copié dans la version en
+vigueur : la recherche porte dessus jusqu'au prochain remplacement du fichier en
+vigueur, dépôt ou rétablissement de version.
 
 Texte saisi à la main : `CONTENTTEXT` (500 000 caractères au plus) sur
 `POST /procedures` (remplace l'extraction de la version 1 ; vide →
 extraction) et `PUT /procedures/:prcid` (remplace le texte de la version
 courante ; chaîne vide → aucun texte). Le journal trace la longueur, pas le
-texte. Une réindexation remplace le texte saisi par le texte extrait.
+texte. Une réindexation, un remplacement de fichier ou le rétablissement d'une
+version remplace le texte saisi par le texte extrait du document en vigueur
+(au rétablissement, le texte existant est gardé si le document n'en fournit
+pas, ex. PDF scanné).
 
 ## Référence
 
@@ -99,6 +105,7 @@ n'en ont pas.
 | GET | `/procedures/:prcid/history`, `/procedures/:prcid/readers` | rédacteurs |
 | PUT | `/procedures/:prcid/acknowledge` | tous |
 | POST | `/procedures/:prcid/versions` (multipart `file`, `COMMENT`, `PUBLISH`) | rédacteurs |
+| PUT | `/versions/:verid/file` (multipart `file`, `COMMENT` obligatoire) : remplace le fichier d'une version sans en créer une nouvelle ; confirmations de lecture conservées, ancien fichier conservé (`PREVIOUSFILECODE` au journal) | rédacteurs |
 | PUT | `/versions/:verid/restore`, `/versions/:verid/reindex` | rédacteurs |
 | GET | `/versions/:verid/file` (`KIND=original|preview`, `DISPOSITION=inline|attachment`) | tous (toutes les versions d'une procédure visible) |
 | GET | `/history`, `/stats` | rédacteurs |

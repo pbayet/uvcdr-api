@@ -156,8 +156,18 @@ export const versionCreateSchema = z.object({
   PUBLISH: bool.default(false),
 });
 
+/** Remplacement du fichier d'une version : motif obligatoire (traçabilité). */
+export const versionFileReplaceSchema = z.object({
+  COMMENT: text(1000),
+});
+
 export const versionRestoreSchema = z.object({
   COMMENT: nullableText(1000),
+});
+
+export const versionReindexSchema = z.object({
+  /** Faire aussi porter la recherche sur ce texte si la version n'est pas en vigueur. */
+  APPLY: bool.default(false),
 });
 
 export const textQuerySchema = z.object({

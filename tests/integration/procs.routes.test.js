@@ -36,6 +36,7 @@ vi.mock("../../config/websocket/wsManager.js", () => ({ broadcastToAll: vi.fn() 
 
 const services = await import("../../modules/procs/services.js");
 const usersmanagerServices = await import("../../modules/usersmanager/services.js");
+const extract = await import("../../modules/procs/extract.js");
 const { broadcastToAll } = await import("../../config/websocket/wsManager.js");
 const { default: router } = await import("../../modules/procs/routes.js");
 const { clearCache } = await import("../../core/utils/request.utils.js");
@@ -301,6 +302,119 @@ describe("Intégration :: /api/procs", () => {
     const res = await request(app).get("/api/procs/versions/5/file").set(auth("reader"));
     expect(res.status).toBe(460);
     expect(services.addConsult).not.toHaveBeenCalled();
+  });
+
+  describe("PUT /versions/:verid/file", () => {
+    const VERSION = { VERID: 5, PRCID: 7, VERNUM: 2, FILECODE: "OLDCODE", ORIGINALNAME: "ancien.docx", CHECKSUM: "b" };
+    const replace = (who) =>
+      request(app)
+        .put("/api/procs/versions/5/file")
+        .set(auth(who))
+        .attach("file", Buffer.from("%PDF-1.4"), "corrigé.pdf");
+
+    beforeEach(() => {
+      services.getVersion.mockResolvedValue(VERSION);
+      services.getProcedureRow.mockResolvedValue({ PRCID: 7, DLTD: false, CURVERID: 11, STATUS: "PUBLISHED" });
+      services.getProcedure.mockResolvedValue(PROC_ROW);
+      services.getVersions.mockResolvedValue([]);
+    });
+
+    it("rédacteur : remplace le fichier sans changer de version, et le trace", async () => {
+      const res = await replace("admin").field("COMMENT", "Faute de frappe");
+      expect(res.status).toBe(200);
+      expect(services.replaceVersionFile).toHaveBeenCalledWith(
+        7,
+        5,
+        expect.objectContaining({ ORIGINALNAME: "corrigé.pdf", EXTENSION: "pdf" }),
+        expect.objectContaining({ FILECODE: "01TESTFILECODE" }),
+        expect.any(Number),
+      );
+      expect(services.createVersion).not.toHaveBeenCalled();
+      expect(services.setCurrentVersion).not.toHaveBeenCalled();
+      expect(services.addHistory.mock.calls[0][0]).toMatchObject({
+        ACTION: "REPLACE_FILE",
+        VERID: 5,
+        DETAILS: { VERNUM: 2, FILE: "corrigé.pdf", PREVIOUSFILECODE: "OLDCODE", COMMENT: "Faute de frappe" },
+      });
+    });
+
+    it("sans motif → 400", async () => {
+      expect((await replace("admin")).status).toBe(400);
+      expect(services.replaceVersionFile).not.toHaveBeenCalled();
+    });
+
+    it("lecteur → refusé", async () => {
+      expect((await replace("reader").field("COMMENT", "x")).status).toBe(460);
+      expect(services.replaceVersionFile).not.toHaveBeenCalled();
+    });
+
+    it("procédure supprimée → 404", async () => {
+      services.getProcedureRow.mockResolvedValue({ PRCID: 7, DLTD: true });
+      expect((await replace("admin").field("COMMENT", "x")).status).toBe(404);
+      expect(services.replaceVersionFile).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("PUT /versions/:verid/restore : texte indexé", () => {
+    const restore = async (extraction) => {
+      services.getVersion.mockResolvedValue({
+        VERID: 5, PRCID: 7, VERNUM: 2, FILECODE: "CODE5", EXTENSION: "pdf", ORIGINALNAME: "v2.pdf", TEXTSTATUS: "OK",
+      });
+      services.getProcedureRow.mockResolvedValue({ PRCID: 7, DLTD: false, CURVERID: 11 });
+      services.getProcedure.mockResolvedValue(PROC_ROW);
+      services.getVersions.mockResolvedValue([]);
+      services.getAttachment.mockResolvedValue({ RELATIVEPATH: "PROCS/v2.pdf" });
+      extract.extractDocumentText.mockResolvedValueOnce(extraction);
+      const res = await request(app).put("/api/procs/versions/5/restore").set(auth("admin"));
+      expect(res.status).toBe(200);
+      expect(services.setCurrentVersion).toHaveBeenCalledWith(7, 5, expect.any(Number));
+      // Évènement du changement de version, puis fin de l'extraction.
+      await vi.waitFor(() => expect(broadcastToAll).toHaveBeenCalledTimes(2));
+    };
+
+    it("extrait à nouveau le texte du document rétabli", async () => {
+      await restore({ status: "OK", text: "texte v2", pages: 3 });
+      expect(services.setVersionText).toHaveBeenCalledWith(
+        5,
+        { TEXTSTATUS: "OK", CONTENTTEXT: "texte v2", PAGES: 3 },
+        "CODE5",
+      );
+    });
+
+    it("document sans texte (scan) : garde le texte existant", async () => {
+      await restore({ status: "EMPTY", text: null, pages: 3 });
+      expect(services.setVersionText).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("PUT /versions/:verid/reindex", () => {
+    const reindex = async (body, { ISCURRENT = 0, status = "OK" } = {}) => {
+      services.getVersion.mockImplementation(async (id) =>
+        id === 5
+          ? { VERID: 5, PRCID: 7, VERNUM: 1, FILECODE: "CODE5", EXTENSION: "pdf", ORIGINALNAME: "v1.pdf", ISCURRENT }
+          : { VERID: 11, PRCID: 7, VERNUM: 2, FILECODE: "CODE11", ISCURRENT: 1 },
+      );
+      services.getProcedureRow.mockResolvedValue({ PRCID: 7, DLTD: false, CURVERID: 11 });
+      services.getAttachment.mockResolvedValue({ RELATIVEPATH: "PROCS/v1.pdf" });
+      extract.extractDocumentText.mockResolvedValueOnce({ status, text: status === "OK" ? "texte v1" : null, pages: 1 });
+      const res = await request(app).put("/api/procs/versions/5/reindex").set(auth("admin")).send(body);
+      expect(res.status).toBe(200);
+      await vi.waitFor(() => expect(broadcastToAll).toHaveBeenCalled());
+    };
+
+    it("APPLY : la version en vigueur reprend le texte de la version choisie", async () => {
+      await reindex({ APPLY: true });
+      expect(services.setVersionContentText).toHaveBeenCalledWith(11, "texte v1", "CODE11");
+    });
+
+    it("sans APPLY, version déjà en vigueur ou document sans texte : rien n'est copié", async () => {
+      await reindex({});
+      broadcastToAll.mockClear();
+      await reindex({ APPLY: true }, { ISCURRENT: 1 });
+      broadcastToAll.mockClear();
+      await reindex({ APPLY: true }, { status: "EMPTY" });
+      expect(services.setVersionContentText).not.toHaveBeenCalled();
+    });
   });
 
   it("PUT /procedures/:prcid/acknowledge : accusé de lecture sur la version courante", async () => {

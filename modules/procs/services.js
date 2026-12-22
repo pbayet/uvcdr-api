@@ -604,15 +604,53 @@ export async function attachVersionFile(VERID, { FILECODE, CHECKSUM, SIZEBYTES }
   });
 }
 
-export async function setVersionText(VERID, { TEXTSTATUS, CONTENTTEXT, PAGES }) {
+/**
+ * Remplace le fichier d'une version (numéro, motif, auteur et date d'origine
+ * conservés). Aperçu et texte de l'ancien fichier effacés : à régénérer.
+ */
+export async function replaceVersionFile(PRCID, VERID, file, { FILECODE, CHECKSUM, SIZEBYTES }, USRID) {
+  await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+
+    UPDATE dbo.PROCVERSIONS
+    SET FILECODE = @FILECODE, CHECKSUM = @CHECKSUM, ORIGINALNAME = @ORIGINALNAME,
+        EXTENSION = @EXTENSION, MIMETYPE = @MIMETYPE, SIZEBYTES = @SIZEBYTES,
+        PREVIEWCODE = NULL, CONTENTTEXT = NULL, PAGES = NULL, TEXTSTATUS = 'PENDING'
+    WHERE VERID = @VERID;
+
+    UPDATE dbo.PROCEDURES SET UPDUSR = @USRID, UPDDAT = SYSDATETIME()
+    WHERE PRCID = @PRCID;
+
+    COMMIT TRANSACTION;
+    `,
+    inputs: {
+      PRCID: { type: sql.Int, value: PRCID },
+      VERID: { type: sql.Int, value: VERID },
+      ...fileInputs({ ...file, SIZEBYTES: SIZEBYTES ?? file.SIZEBYTES }),
+      FILECODE: { type: sql.VarChar(50), value: FILECODE },
+      CHECKSUM: { type: sql.VarChar(64), value: CHECKSUM ?? null },
+      USRID: { type: sql.Int, value: USRID },
+    },
+  });
+}
+
+/**
+ * `FILECODE` (facultatif) : fichier analysé ; sans effet si le fichier de la
+ * version a été remplacé entre-temps.
+ */
+export async function setVersionText(VERID, { TEXTSTATUS, CONTENTTEXT, PAGES }, FILECODE = null) {
   await runQuery({
     moduleUrl: import.meta.url,
     query: `
     UPDATE dbo.PROCVERSIONS
     SET TEXTSTATUS = @TEXTSTATUS, CONTENTTEXT = @CONTENTTEXT, PAGES = @PAGES
-    WHERE VERID = @VERID
+    WHERE VERID = @VERID AND (@FILECODE IS NULL OR FILECODE = @FILECODE)
     `,
     inputs: {
+      FILECODE: { type: sql.VarChar(50), value: FILECODE },
       VERID: { type: sql.Int, value: VERID },
       TEXTSTATUS: { type: sql.VarChar(20), value: TEXTSTATUS },
       CONTENTTEXT: { type: sql.NVarChar(sql.MAX), value: CONTENTTEXT ?? null },
@@ -621,16 +659,20 @@ export async function setVersionText(VERID, { TEXTSTATUS, CONTENTTEXT, PAGES }) 
   });
 }
 
-/** Texte saisi à la main pour une version (le nombre de pages est conservé). */
-export async function setVersionContentText(VERID, CONTENTTEXT) {
+/**
+ * Texte d'une version saisi à la main ou repris d'une autre version (le nombre
+ * de pages est conservé). `FILECODE` : cf. setVersionText.
+ */
+export async function setVersionContentText(VERID, CONTENTTEXT, FILECODE = null) {
   await runQuery({
     moduleUrl: import.meta.url,
     query: `
     UPDATE dbo.PROCVERSIONS
     SET TEXTSTATUS = @TEXTSTATUS, CONTENTTEXT = @CONTENTTEXT
-    WHERE VERID = @VERID
+    WHERE VERID = @VERID AND (@FILECODE IS NULL OR FILECODE = @FILECODE)
     `,
     inputs: {
+      FILECODE: { type: sql.VarChar(50), value: FILECODE },
       VERID: { type: sql.Int, value: VERID },
       TEXTSTATUS: { type: sql.VarChar(20), value: CONTENTTEXT ? "OK" : "EMPTY" },
       CONTENTTEXT: { type: sql.NVarChar(sql.MAX), value: CONTENTTEXT || null },
@@ -638,11 +680,16 @@ export async function setVersionContentText(VERID, CONTENTTEXT) {
   });
 }
 
-export async function setVersionPreview(VERID, PREVIEWCODE) {
+/** `FILECODE` : cf. setVersionText. */
+export async function setVersionPreview(VERID, PREVIEWCODE, FILECODE = null) {
   await runQuery({
     moduleUrl: import.meta.url,
-    query: `UPDATE dbo.PROCVERSIONS SET PREVIEWCODE = @PREVIEWCODE WHERE VERID = @VERID`,
+    query: `
+    UPDATE dbo.PROCVERSIONS SET PREVIEWCODE = @PREVIEWCODE
+    WHERE VERID = @VERID AND (@FILECODE IS NULL OR FILECODE = @FILECODE)
+    `,
     inputs: {
+      FILECODE: { type: sql.VarChar(50), value: FILECODE },
       VERID: { type: sql.Int, value: VERID },
       PREVIEWCODE: { type: sql.VarChar(50), value: PREVIEWCODE },
     },

@@ -143,7 +143,18 @@ function storage() {
 
 /** Enregistre le document d'une version (UPLOAD_PATH + ATTACHMENTS). */
 async function storeVersionFile(ctx, VERID, file, ORIGINALNAME) {
-  const meta = await storage().saveUploadedFile({
+  const meta = await saveDocument(ctx, VERID, file, ORIGINALNAME);
+  await services.attachVersionFile(VERID, {
+    FILECODE: meta.FILECODE,
+    CHECKSUM: meta.CHECKSUMSHA256,
+    SIZEBYTES: meta.SIZEBYTES,
+  });
+  return meta;
+}
+
+/** Dépose un document (sans le rattacher à la version). */
+function saveDocument(ctx, VERID, file, ORIGINALNAME) {
+  return storage().saveUploadedFile({
     appCode: utils.APP_CODE,
     file: { ...file, originalname: ORIGINALNAME },
     entityType: ENTITY_TYPES.DOCUMENT,
@@ -151,12 +162,6 @@ async function storeVersionFile(ctx, VERID, file, ORIGINALNAME) {
     uploadedBy: ctx.USRNAM.slice(0, 100),
     ignoreIfExist: false,
   });
-  await services.attachVersionFile(VERID, {
-    FILECODE: meta.FILECODE,
-    CHECKSUM: meta.CHECKSUMSHA256,
-    SIZEBYTES: meta.SIZEBYTES,
-  });
-  return meta;
 }
 
 /** Chemin absolu d'un fichier déposé, borné à UPLOAD_PATH. */
@@ -172,20 +177,44 @@ function resolveStoredPath(relativePath) {
  * jamais : TEXTSTATUS reflète le résultat (OK / EMPTY / UNSUPPORTED / ERROR).
  * `MANUALTEXT` (texte saisi à la création) remplace le texte extrait ; le
  * document est tout de même analysé (nombre de pages, aperçu PDF).
+ * `FILECODE` : fichier analysé ; le résultat est ignoré si le fichier de la
+ * version a été remplacé pendant l'analyse.
+ * `KEEPTEXT` : garde le texte déjà indexé si le document n'en fournit pas
+ * (scan, échec). `SKIPPREVIEW` : l'aperçu PDF existe déjà. `APPLYTO` : version
+ * en vigueur qui reprend le texte extrait, s'il y en a un, pour la recherche.
  */
-async function processVersionContent({ PRCID, VERID, RELATIVEPATH, EXTENSION, ORIGINALNAME, USRNAM, MANUALTEXT }) {
+async function processVersionContent({
+  PRCID,
+  VERID,
+  FILECODE,
+  RELATIVEPATH,
+  EXTENSION,
+  ORIGINALNAME,
+  USRNAM,
+  MANUALTEXT,
+  KEEPTEXT = false,
+  SKIPPREVIEW = false,
+  APPLYTO = null,
+}) {
   try {
     const absPath = resolveStoredPath(RELATIVEPATH);
 
     const { status, text, pages } = await extract.extractDocumentText(absPath, EXTENSION);
-    await services.setVersionText(
-      VERID,
-      MANUALTEXT
-        ? { TEXTSTATUS: "OK", CONTENTTEXT: MANUALTEXT, PAGES: pages }
-        : { TEXTSTATUS: status, CONTENTTEXT: text, PAGES: pages },
-    );
+    if (status === "OK" || !KEEPTEXT) {
+      await services.setVersionText(
+        VERID,
+        MANUALTEXT
+          ? { TEXTSTATUS: "OK", CONTENTTEXT: MANUALTEXT, PAGES: pages }
+          : { TEXTSTATUS: status, CONTENTTEXT: text, PAGES: pages },
+        FILECODE,
+      );
+    }
 
-    if (extract.needsPreview(EXTENSION)) {
+    if (APPLYTO && status === "OK") {
+      await services.setVersionContentText(APPLYTO.VERID, text, APPLYTO.FILECODE);
+    }
+
+    if (!SKIPPREVIEW && extract.needsPreview(EXTENSION)) {
       const preview = await extract.generatePdfPreview(absPath);
       if (preview) {
         try {
@@ -208,7 +237,7 @@ async function processVersionContent({ PRCID, VERID, RELATIVEPATH, EXTENSION, OR
             uploadedBy: (USRNAM || "").slice(0, 100),
             ignoreIfExist: false,
           });
-          await services.setVersionPreview(VERID, meta.FILECODE);
+          await services.setVersionPreview(VERID, meta.FILECODE, FILECODE);
         } finally {
           await fs.rm(preview.dir, { recursive: true, force: true }).catch(() => {});
         }
@@ -216,12 +245,14 @@ async function processVersionContent({ PRCID, VERID, RELATIVEPATH, EXTENSION, OR
     }
   } catch (err) {
     logger.error(`[PROCS][PROCESS] Version #${VERID} : ${err.message}`);
+    if (KEEPTEXT) return;
     await services
       .setVersionText(
         VERID,
         MANUALTEXT
           ? { TEXTSTATUS: "OK", CONTENTTEXT: MANUALTEXT, PAGES: null }
           : { TEXTSTATUS: "ERROR", CONTENTTEXT: null, PAGES: null },
+        FILECODE,
       )
       .catch(() => {});
   } finally {
@@ -322,6 +353,7 @@ export async function createProcedure(req) {
     void processVersionContent({
       PRCID,
       VERID,
+      FILECODE: stored.FILECODE,
       RELATIVEPATH: stored.RELATIVEPATH,
       EXTENSION: file.EXTENSION,
       ORIGINALNAME: file.ORIGINALNAME,
@@ -474,6 +506,7 @@ export async function addVersion(req) {
     void processVersionContent({
       PRCID: prcid,
       VERID,
+      FILECODE: stored.FILECODE,
       RELATIVEPATH: stored.RELATIVEPATH,
       EXTENSION: file.EXTENSION,
       ORIGINALNAME: file.ORIGINALNAME,
@@ -487,7 +520,70 @@ export async function addVersion(req) {
   }
 }
 
-/** Revient à une version antérieure (elle redevient la version courante). */
+/**
+ * Remplace le fichier d'une version déjà déposée (correction a posteriori) :
+ * pas de nouveau numéro, version en vigueur, statut et confirmations de
+ * lecture inchangés. L'ancien fichier reste stocké, son code est au journal.
+ */
+export async function replaceVersionFile(req) {
+  const ctx = utils.getUserContext(req);
+  try {
+    utils.assertEditor(ctx);
+    const { verid } = await params(req, v.veridParamSchema);
+    const { COMMENT } = await params(req, v.versionFileReplaceSchema);
+    const file = describeUpload(req.file);
+
+    const version = await services.getVersion(verid);
+    if (!version) throw new Error("DATA_NOT_FOUND");
+    const { PRCID, VERNUM } = version;
+    const proc = await services.getProcedureRow(PRCID);
+    if (!proc || proc.DLTD) throw new Error("DATA_NOT_FOUND");
+
+    const stored = await saveDocument(ctx, verid, req.file, file.ORIGINALNAME);
+    await services.replaceVersionFile(
+      PRCID,
+      verid,
+      file,
+      { FILECODE: stored.FILECODE, CHECKSUM: stored.CHECKSUMSHA256, SIZEBYTES: stored.SIZEBYTES },
+      ctx.USRID,
+    );
+    await trace(ctx, {
+      PRCID,
+      VERID: verid,
+      ACTION: "REPLACE_FILE",
+      DETAILS: {
+        VERNUM,
+        FILE: file.ORIGINALNAME,
+        CHECKSUM: stored.CHECKSUMSHA256,
+        PREVIOUSFILE: version.ORIGINALNAME ?? null,
+        PREVIOUSCHECKSUM: version.CHECKSUM ?? null,
+        PREVIOUSFILECODE: version.FILECODE ?? null,
+        COMMENT,
+      },
+    });
+
+    void processVersionContent({
+      PRCID,
+      VERID: verid,
+      FILECODE: stored.FILECODE,
+      RELATIVEPATH: stored.RELATIVEPATH,
+      EXTENSION: file.EXTENSION,
+      ORIGINALNAME: file.ORIGINALNAME,
+      USRNAM: ctx.USRNAM,
+    });
+
+    emit("procs.procedure.updated", { PRCID, VERID: verid });
+    return buildProcedure(ctx, PRCID);
+  } finally {
+    await discardUpload(req.file);
+  }
+}
+
+/**
+ * Revient à une version antérieure (elle redevient la version courante). Son
+ * texte est extrait à nouveau du document : la recherche porte toujours sur
+ * le texte du document en vigueur, pas sur une saisie antérieure.
+ */
 export async function restoreVersion(req) {
   const ctx = utils.getUserContext(req);
   utils.assertEditor(ctx);
@@ -508,31 +604,71 @@ export async function restoreVersion(req) {
     DETAILS: { VERNUM: version.VERNUM, PREVIOUSVERID: before.CURVERID, COMMENT: COMMENT ?? null },
   });
 
+  const att = await services.getAttachment(version.FILECODE);
+  if (att) {
+    void processVersionContent({
+      PRCID: version.PRCID,
+      VERID: verid,
+      FILECODE: version.FILECODE,
+      RELATIVEPATH: att.RELATIVEPATH,
+      EXTENSION: version.EXTENSION,
+      ORIGINALNAME: version.ORIGINALNAME,
+      USRNAM: ctx.USRNAM,
+      KEEPTEXT: version.TEXTSTATUS === "OK",
+      SKIPPREVIEW: !!version.PREVIEWCODE,
+    });
+  }
+
   emit("procs.procedure.updated", { PRCID: version.PRCID, VERID: verid });
   return buildProcedure(ctx, version.PRCID);
 }
 
-/** Relance l'extraction du texte / l'aperçu d'une version (ex: LibreOffice installé depuis). */
+/**
+ * Relance l'extraction du texte / l'aperçu d'une version (ex: LibreOffice
+ * installé depuis). `APPLY` sur une version qui n'est pas en vigueur : la
+ * recherche porte sur son texte, copié dans la version en vigueur, jusqu'au
+ * prochain changement de document (remplacement, nouvelle version, retour).
+ */
 export async function reindexVersion(req) {
   const ctx = utils.getUserContext(req);
   utils.assertEditor(ctx);
   const { verid } = await params(req, v.veridParamSchema);
+  const { APPLY } = await params(req, v.versionReindexSchema);
 
   const version = await services.getVersion(verid);
   if (!version?.FILECODE) throw new Error("DATA_NOT_FOUND");
   const att = await services.getAttachment(version.FILECODE);
   if (!att) throw new Error("DATA_NOT_FOUND");
 
+  let current = null;
+  if (APPLY && !version.ISCURRENT) {
+    const proc = await services.getProcedureRow(version.PRCID);
+    if (!proc?.CURVERID || proc.DLTD) throw new Error("DATA_NOT_FOUND");
+    current = await services.getVersion(proc.CURVERID);
+  }
+
   await services.setVersionText(verid, { TEXTSTATUS: "PENDING", CONTENTTEXT: null, PAGES: null });
-  await trace(ctx, { PRCID: version.PRCID, VERID: verid, ACTION: "REINDEX", DETAILS: { VERNUM: version.VERNUM } });
+  await trace(ctx, {
+    PRCID: version.PRCID,
+    VERID: verid,
+    ACTION: "REINDEX",
+    DETAILS: {
+      VERNUM: version.VERNUM,
+      ...(current
+        ? { COMMENT: `Recherche sur le texte de la v${version.VERNUM} (version en vigueur : v${current.VERNUM}).` }
+        : {}),
+    },
+  });
 
   void processVersionContent({
     PRCID: version.PRCID,
     VERID: verid,
+    FILECODE: version.FILECODE,
     RELATIVEPATH: att.RELATIVEPATH,
     EXTENSION: version.EXTENSION,
     ORIGINALNAME: version.ORIGINALNAME,
     USRNAM: ctx.USRNAM,
+    APPLYTO: current,
   });
 
   return { VERID: verid, TEXTSTATUS: "PENDING" };
