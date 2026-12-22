@@ -12,7 +12,9 @@ import { resolveSofficeCommand } from "../vinidoc/engine/pdf-converter.js";
    PROCS — Extraction du texte des documents (recherche plein texte)
    et génération d'un aperçu PDF des documents Word.
 
-   - PDF            : unpdf (pdf.js), texte de toutes les pages ;
+   - PDF            : unpdf (pdf.js), texte de toutes les pages —
+                      version épinglée à 1.4.0 : dès la 1.5, unpdf plante
+                      sous Node 20 (« Iterator is not defined ») ;
    - DOCX/DOCM/DOTX : lecture directe du XML (word/document.xml, en-têtes,
                       pieds de page, notes) — sans dépendance externe ;
    - ODT            : content.xml ;
