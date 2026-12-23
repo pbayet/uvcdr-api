@@ -23,8 +23,7 @@
     "release": "node scripts/release.mjs",
     "deploy": "node scripts/deploy.mjs prod",
     "deploy:test": "node scripts/deploy.mjs test",
-    "deploy:all": "npm run deploy && npm run deploy:test",
-    "pm2:test": "pm2 start ecosystem.test.config.cjs && pm2 logs \"UVCDR API TEST\""
+    "deploy:all": "npm run deploy && npm run deploy:test"
   },
   "author": "Paul Bayet",
   "license": "ISC",

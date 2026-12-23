@@ -151,7 +151,7 @@ Rien n'est déployé automatiquement sur push : comme pour les fronts, le déplo
 
 [scripts/deploy.mjs](scripts/deploy.mjs) vérifie qu'il n'y a pas de modifications non commitées, pousse la branche, lance le workflow [.github/workflows/deploy.yml](.github/workflows/deploy.yml) (`gh workflow run`) et suit son exécution. Prérequis : GitHub CLI connectée (`gh auth login`). Le workflow peut aussi être lancé à la main : **Actions > Deploy > Run workflow**.
 
-Sur le serveur, le runner auto-hébergé de la cible met à jour le dossier de l'API (prod : `main` en fast-forward ; test : la branche demandée), lance `npm install` si `package.json` a changé, puis réécrit `restart.trigger`. PM2 surveille ce seul fichier (`watch` dans `ecosystem.<cible>.config.cjs`) et redémarre l'API. Le runner attend ensuite que `/api/test` réponde avec un **process neuf**. Il n'appelle jamais `pm2` : il tourne sous SERVICE RÉSEAU, sans mot de passe. La console affiche à la fin :
+Sur le serveur, le runner auto-hébergé de la cible met à jour le dossier de l'API (prod : `main` en fast-forward ; test : la branche demandée), lance `npm install` si `package.json` a changé, puis réécrit `restart.trigger`. PM2 surveille ce seul fichier (`watch` dans `ecosystem.prod.config.cjs` en prod, `ecosystem.dev.config.cjs` en test) et redémarre l'API. Le runner attend ensuite que `/api/test` réponde avec un **process neuf**. Il n'appelle jamais `pm2` : il tourne sous SERVICE RÉSEAU, sans mot de passe. La console affiche à la fin :
 
 ```
 ✅ API redémarrée (PID 1234 → 5678)
@@ -187,7 +187,7 @@ pm2 start ecosystem.prod.config.cjs
 pm2 save
 ```
 
-Sur le serveur de test, même chose avec `ecosystem.test.config.cjs` (process « UVCDR API TEST », `NODE_ENV=development`), après avoir arrêté l'ancien process de l'API.
+Sur le serveur de test, même chose avec `npm run pm2:dev` (`ecosystem.dev.config.cjs`, process « UVCDR API DEV », `NODE_ENV=development`), après avoir arrêté l'ancien process de l'API.
 
 7. Teste depuis le PC de dev : `npm run deploy` (prod) ou `npm run deploy:test` (test).
 

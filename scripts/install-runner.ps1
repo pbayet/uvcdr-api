@@ -7,7 +7,7 @@
 #
 # Comme pour les fronts, le runner tourne sous SERVICE RÉSEAU (aucun mot de passe).
 # Il n'appelle jamais pm2 : il réécrit restart.trigger, que PM2 surveille
-# (watch dans ecosystem.prod.config.cjs / ecosystem.test.config.cjs) pour redémarrer l'API.
+# (watch dans ecosystem.prod.config.cjs / ecosystem.dev.config.cjs) pour redémarrer l'API.
 & {
   # ── À renseigner ───────────────────────────────────────────────
   $projet  = "uvcdr-api"               # nom du dépôt GitHub : pbayet/<projet>
@@ -91,6 +91,6 @@
 
   # 6. Vérification
   Get-Service "actions.runner.pbayet-$projet.*" | Format-Table Name, Status, StartType
-  Write-Host "Reste à faire une fois : relancer PM2 depuis ecosystem.$label.config.cjs (voir DEPLOIEMENT.md)" -ForegroundColor Cyan
+  Write-Host "Reste à faire une fois : relancer PM2 depuis ecosystem.$(if ($label -eq 'prod') { 'prod' } else { 'dev' }).config.cjs (voir DEPLOIEMENT.md)" -ForegroundColor Cyan
   Write-Host "Puis tester depuis le PC de dev : npm run deploy$(if ($label -eq 'test') { ':test' })" -ForegroundColor Cyan
 }

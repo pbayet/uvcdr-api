@@ -1,5 +1,5 @@
 {
-  "$comment": "Mêmes exclusions que ignore_watch (ecosystem.dev.config.cjs) : fichiers générés à l'exécution (génération VINIDOC, uploads, logs).",
+  "$comment": "Développement sur un poste (npm run dev). Exclut les fichiers générés à l'exécution (génération VINIDOC, uploads, logs).",
   "watch": ["."],
   "ext": "js,mjs,cjs,json",
   "ignore": [
