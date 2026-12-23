@@ -81,7 +81,9 @@ icône que celle d'origine (`cube`) est choisie dans les paramètres.
 On ajoute des sous-catégories dans une application, pas directement dans
 « Applications UNIS ». La catégorie d'une application montre aussi les fiches
 qui lui sont affiliées mais rangées ailleurs (`LINKEDCOUNT`, en plus de
-`PROCCOUNT`). Les lecteurs ne reçoivent que celles où ils ont une
+`PROCCOUNT`). Les fiches sans catégorie (application seule) sont comptées dans
+`UNFILEDCOUNT`, identique sur chaque ligne : le total de toutes les procédures
+est la somme des `PROCCOUNT` plus `UNFILEDCOUNT`. Les lecteurs ne reçoivent que celles où ils ont une
 procédure à lire.
 
 ## Recherche

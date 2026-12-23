@@ -367,6 +367,8 @@ export function formatCategory(row) {
     PROCCOUNT: row.PROCCOUNT ?? 0,
     /** Catégorie système : fiches affiliées à l'application mais rangées ailleurs. */
     LINKEDCOUNT: row.LINKEDCOUNT ?? 0,
+    /** Fiches sans catégorie, toutes confondues (même valeur sur chaque catégorie). */
+    UNFILEDCOUNT: row.UNFILEDCOUNT ?? 0,
     /** Catégorie système (SYSCODES) : ni supprimable, ni renommable, ni déplaçable. */
     SYSCODE: row.SYSCODE ?? null,
     APPID: row.APPID ?? null,

@@ -32,6 +32,8 @@ describe("procs :: catégories des applications UNIS", () => {
     const linked = ROWS.map((r) => ({ ...r, PROCCOUNT: 0, LINKEDCOUNT: r.CATID === 4 ? 1 : 0 }));
     expect(ids(visibleCategories(linked, false))).toEqual([1, 4, 6]);
     expect(formatCategory(linked[3]).LINKEDCOUNT).toBe(1);
+    expect(formatCategory({ ...linked[3], UNFILEDCOUNT: 2 }).UNFILEDCOUNT).toBe(2);
+    expect(formatCategory(linked[3]).UNFILEDCOUNT).toBe(0);
   });
 
   it("rédacteur : toutes, sauf une application désactivée jamais utilisée", () => {

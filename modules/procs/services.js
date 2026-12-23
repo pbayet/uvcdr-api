@@ -1042,6 +1042,11 @@ export async function getCategories(ctx, { includeInactive = false } = {}) {
           )
           AND ISNULL(p.CATID, 0) <> c.CATID AND ISNULL(k.PARENTID, 0) <> c.CATID AND ISNULL(kp.PARENTID, 0) <> c.CATID
       ) END AS LINKEDCOUNT,
+      -- Fiches sans catégorie (application seule) : absentes de tout PROCCOUNT,
+      -- même valeur sur chaque ligne, pour le total « Toutes les procédures ».
+      (SELECT COUNT(*) FROM dbo.PROCEDURES AS p
+        WHERE p.CATID IS NULL AND p.DLTD = 0
+          AND (@ISEDITOR = 1 OR (p.STATUS = 'PUBLISHED' AND p.CURVERID IS NOT NULL AND ${APP_ACCESS}))) AS UNFILEDCOUNT,
       -- Supprimable : aucune procédure (corbeille comprise) ni sous-catégorie
       -- (sauf catégorie système, cf. utils.formatCategory).
       CASE WHEN NOT EXISTS (SELECT 1 FROM dbo.PROCEDURES AS p WHERE p.CATID = c.CATID)
