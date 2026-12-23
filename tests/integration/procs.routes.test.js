@@ -1,8 +1,19 @@
-import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
+import fs from "fs";
+import path from "path";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from "vitest";
 import request from "supertest";
 import { buildTestApp } from "../helpers/buildTestApp.js";
 import { buildFormattedUser, buildRawUserRow } from "../helpers/fixtures.js";
 import * as jwtUtils from "../../core/utils/jwt.utils.js";
+
+// Dossier des documents propre à ce fichier : Express refuse d'envoyer un
+// fichier rangé sous un dossier caché (./tests/.tmp, valeur par défaut).
+const uploadDir = await vi.hoisted(async () => {
+  const { mkdtempSync } = await import("fs");
+  const { tmpdir } = await import("os");
+  const { join } = await import("path");
+  return (process.env.UPLOAD_PATH = mkdtempSync(join(tmpdir(), "procs-test-")));
+});
 
 vi.mock("../../modules/procs/services.js", async (importOriginal) => {
   const actual = await importOriginal();
@@ -94,6 +105,8 @@ describe("Intégration :: /api/procs", () => {
     usersmanagerServices.getUserByEmail.mockImplementation(async (email) => [byEmail[email]]);
     services.addHistory.mockResolvedValue(undefined);
   });
+
+  afterAll(() => fs.rmSync(uploadDir, { recursive: true, force: true }));
 
   const auth = (who) => ({ Authorization: `Bearer ${users[who].token}` });
 
@@ -245,8 +258,12 @@ describe("Intégration :: /api/procs", () => {
     expect(services.deleteCategory).not.toHaveBeenCalled();
   });
 
-  it("POST /procedures : référence déjà utilisée → 409", async () => {
-    services.isRefcodeTaken.mockResolvedValue(true);
+  it("POST /procedures : référence générée d'après la catégorie, celle envoyée est ignorée", async () => {
+    services.getCategory.mockResolvedValue({ CATID: 2 });
+    services.getRootCategoryName.mockResolvedValue("Qualité");
+    services.createProcedure.mockResolvedValue({ PRCID: 7, VERID: 11, REFCODE: "PROC-QUA-002" });
+    services.getProcedure.mockResolvedValue(PROC_ROW);
+    services.getVersions.mockResolvedValue([]);
     const res = await request(app)
       .post("/api/procs/procedures")
       .set(auth("admin"))
@@ -254,7 +271,19 @@ describe("Intégration :: /api/procs", () => {
       .field("CATID", "2")
       .field("REFCODE", "PROC-QUA-001")
       .attach("file", Buffer.from("%PDF-1.4"), "a.pdf");
+    expect(res.status).toBe(201);
+    const [data] = services.createProcedure.mock.calls[0];
+    expect(data.REFPREFIX).toBe("PROC-QUA-");
+    expect(data).not.toHaveProperty("REFCODE");
+  });
+
+  it("DELETE /procedures/:prcid (restauration) : référence réutilisée entre-temps → 409", async () => {
+    services.getProcedureRow.mockResolvedValue({ ...PROC_ROW, DLTD: true });
+    services.isRefcodeTaken.mockResolvedValue(true);
+    const res = await request(app).delete("/api/procs/procedures/7").set(auth("admin")).send({ DLTD: false });
     expect(res.status).toBe(409);
+    expect(services.isRefcodeTaken).toHaveBeenCalledWith("PROC-QUA-001", 7);
+    expect(services.setDeleted).not.toHaveBeenCalled();
   });
 
   it("PUT /procedures/:prcid : ne trace que les champs réellement modifiés", async () => {
@@ -296,11 +325,27 @@ describe("Intégration :: /api/procs", () => {
     expect(admin.status).toBe(200);
   });
 
-  it("GET /versions/:verid/file : un lecteur ne peut pas ouvrir une ancienne version", async () => {
-    services.getVersion.mockResolvedValue({ VERID: 5, PRCID: 7, ISCURRENT: 0, FILECODE: "X" });
+  it("GET /versions/:verid/file : un lecteur ouvre une ancienne version d'une procédure visible", async () => {
+    fs.writeFileSync(path.join(uploadDir, "ancienne.pdf"), "%PDF-1.4 ancienne");
+    services.getVersion.mockResolvedValue({
+      VERID: 5, PRCID: 7, VERNUM: 1, ISCURRENT: 0, FILECODE: "X", ORIGINALNAME: "ancienne.pdf", EXTENSION: "pdf",
+    });
     services.getProcedure.mockResolvedValue(PROC_ROW);
+    services.getAttachment.mockResolvedValue({ RELATIVEPATH: "ancienne.pdf", MIMETYPE: "application/pdf" });
+    services.addConsult.mockResolvedValue(undefined);
     const res = await request(app).get("/api/procs/versions/5/file").set(auth("reader"));
-    expect(res.status).toBe(460);
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("application/pdf");
+    expect(res.body.toString()).toBe("%PDF-1.4 ancienne");
+    expect(services.addConsult).toHaveBeenCalledWith(expect.objectContaining({ PRCID: 7, VERID: 5, KIND: "VIEW" }));
+  });
+
+  it("GET /versions/:verid/file : procédure non visible du lecteur → 404, fichier non lu", async () => {
+    services.getVersion.mockResolvedValue({ VERID: 5, PRCID: 7, ISCURRENT: 1, FILECODE: "X" });
+    services.getProcedure.mockResolvedValue(null);
+    const res = await request(app).get("/api/procs/versions/5/file").set(auth("reader"));
+    expect(res.status).toBe(404);
+    expect(services.getAttachment).not.toHaveBeenCalled();
     expect(services.addConsult).not.toHaveBeenCalled();
   });
 
