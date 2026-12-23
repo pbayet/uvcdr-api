@@ -376,6 +376,16 @@ describe("Intégration :: /api/procs", () => {
       expect((await request(app).get("/api/procs/applications").set(auth("admin"))).body.data).toEqual([{ APPID: 20 }]);
     });
 
+    it("GET /owners : postes et utilisateurs, réservé aux rédacteurs", async () => {
+      const POSITIONS = [{ POSID: 1, POSNAM: "Caviste", SRVNAM: "Cave" }];
+      const USERS = [{ USRID: 2, USRNAM: "Jean Test", POSNAM: "Caviste", SRVNAM: "Cave" }];
+      services.getOwnerPositions.mockResolvedValue(POSITIONS);
+      services.getOwnerUsers.mockResolvedValue(USERS);
+      expect((await request(app).get("/api/procs/owners").set(auth("reader"))).status).toBe(460);
+      expect(services.getOwnerUsers).not.toHaveBeenCalled();
+      expect((await request(app).get("/api/procs/owners").set(auth("admin"))).body.data).toEqual({ POSITIONS, USERS });
+    });
+
     it("catégorie d'application : ni supprimée ni renommée (409)", async () => {
       services.getCategory.mockResolvedValue({ CATID: 9, PARENTID: 8, NAME: "Fiches", SYSCODE: "APP", APPID: 20 });
       expect((await request(app).delete("/api/procs/categories/9").set(auth("admin"))).status).toBe(409);

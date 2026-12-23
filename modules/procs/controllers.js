@@ -861,6 +861,13 @@ export async function getApplications(req) {
   return services.getApplications();
 }
 
+/** Postes et utilisateurs proposés comme responsable d'une procédure (rédacteurs). */
+export async function getOwners(req) {
+  utils.assertEditor(utils.getUserContext(req));
+  const [POSITIONS, USERS] = await Promise.all([services.getOwnerPositions(), services.getOwnerUsers()]);
+  return { POSITIONS, USERS };
+}
+
 export async function getCategories(req) {
   const ctx = utils.getUserContext(req);
   await syncAppCategories();

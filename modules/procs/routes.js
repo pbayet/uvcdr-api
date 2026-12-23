@@ -91,6 +91,9 @@ route("delete", "/categories/:catid", controllers.deleteCategory);
 /* ── Applications UNIS (rédacteurs) ──────── */
 route("get", "/applications", controllers.getApplications);
 
+/* ── Postes et utilisateurs (rédacteurs) ─── */
+route("get", "/owners", controllers.getOwners);
+
 /* ── Journal & statistiques (rédacteurs) ─── */
 route("get", "/history", controllers.getHistory);
 route("get", "/stats", controllers.getStats);

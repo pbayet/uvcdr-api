@@ -129,6 +129,7 @@ n'en ont pas.
 | POST / PUT | `/categories`, `/categories/:catid` | rédacteurs |
 | DELETE | `/categories/:catid` (inutilisée seulement : ni procédure, corbeille comprise, ni sous-catégorie ; sinon 409 — `CANDELETE` dans `GET /categories`) | rédacteurs |
 | GET | `/applications` (applications UNIS actives) | rédacteurs |
+| GET | `/owners` (`POSITIONS` : postes et leur service, `USERS` : utilisateurs actifs — choix du responsable) | rédacteurs |
 | GET | `/procedures` (`SEARCH`, `CATID`, + `STATUS`, `OVERDUE`, `DLTD` rédacteurs) | tous |
 | POST | `/procedures` (multipart : champs + `file`) | rédacteurs |
 | GET | `/procedures/:prcid` | tous (publiées) |

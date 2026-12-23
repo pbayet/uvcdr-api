@@ -10,6 +10,7 @@ import { SYSCODES, visibleCategories } from "./utils.js";
    Cross-base :
      USERSMANAGER.dbo.USERS             (noms des auteurs / lecteurs)
      USERSMANAGER.dbo.APPLICATIONS      (application affiliée à une fiche)
+     USERSMANAGER.dbo.V_PositionsServices (postes et services proposés comme responsable)
      USERSMANAGER.dbo.V_UserPermissions (droits du lecteur sur l'application)
      APPATTACHMENTS (connexion "attachments") : fichiers déposés
 
@@ -910,6 +911,36 @@ export async function getApplications() {
     FROM USERSMANAGER.dbo.APPLICATIONS AS a
     WHERE ${IS_UNIS_APP}
     ORDER BY a.APPNAM
+    `,
+  });
+  return result.recordset;
+}
+
+/** Postes de travail et leur service, proposés comme responsable d'une fiche. */
+export async function getOwnerPositions() {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SELECT ps.POSID, LTRIM(RTRIM(ps.POSNAM)) AS POSNAM, NULLIF(LTRIM(RTRIM(ps.SRVNAM)), N'') AS SRVNAM
+    FROM USERSMANAGER.dbo.V_PositionsServices AS ps
+    WHERE NULLIF(LTRIM(RTRIM(ps.POSNAM)), N'') IS NOT NULL
+    ORDER BY ps.SRVNAM, ps.POSNAM
+    `,
+  });
+  return result.recordset;
+}
+
+/** Utilisateurs actifs, avec poste et service, proposés comme responsable d'une fiche. */
+export async function getOwnerUsers() {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SELECT u.USRID, ${USER_NAME("u")} AS USRNAM,
+      NULLIF(LTRIM(RTRIM(ps.POSNAM)), N'') AS POSNAM, NULLIF(LTRIM(RTRIM(ps.SRVNAM)), N'') AS SRVNAM
+    FROM USERSMANAGER.dbo.USERS AS u
+    LEFT JOIN USERSMANAGER.dbo.V_PositionsServices AS ps ON ps.POSID = u.POSID
+    WHERE u.ACTIVE = 1 AND ${USER_NAME("u")} IS NOT NULL
+    ORDER BY u.FSTNAM, u.LSTNAM
     `,
   });
   return result.recordset;
