@@ -88,6 +88,9 @@ route("post", "/categories", controllers.createCategory);
 route("put", "/categories/:catid", controllers.updateCategory);
 route("delete", "/categories/:catid", controllers.deleteCategory);
 
+/* ── Applications UNIS (rédacteurs) ──────── */
+route("get", "/applications", controllers.getApplications);
+
 /* ── Journal & statistiques (rédacteurs) ─── */
 route("get", "/history", controllers.getHistory);
 route("get", "/stats", controllers.getStats);

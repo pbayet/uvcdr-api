@@ -18,7 +18,9 @@ import { logger } from "../../config/logger.config.js";
        PROCS_LINK_TTL_DAYS (défaut 7 jours, aussi la durée par défaut).
    Le lien n'ouvre que le document d'une procédure PUBLIÉE (catégorie
    active) : vérifié à la création puis à chaque ouverture, avec les droits
-   d'un lecteur. Dépublier, archiver ou supprimer la procédure coupe donc
+   d'un lecteur (ceux de l'auteur du lien, y compris sur l'application UNIS
+   à laquelle la procédure est réservée ; le lien, lui, s'ouvre sans contrôle
+   du droit de la personne qui le reçoit). Dépublier, archiver ou supprimer la procédure coupe donc
    tous ses liens. Chaque ouverture est tracée (PROCCONSULTS) au nom de
    l'auteur du lien.
 ───────────────────────────────────────────── */
@@ -45,12 +47,15 @@ export async function authorize(req, input) {
   const ctx = utils.getUserContext(req);
   const { PRCID, VERNUM, KIND } = v.fileLinkTargetSchema.parse(input.TARGET ?? {});
 
-  if (!(await services.getProcedure(ctx, PRCID))) throw new Error("DATA_NOT_FOUND");
+  const visible = await services.getProcedure(ctx, PRCID);
+  if (!visible) throw new Error("DATA_NOT_FOUND");
   const proc = await services.getProcedure({ USRID: ctx.USRID, ISEDITOR: false }, PRCID);
   if (!proc) {
     throw utils.httpError(
       409,
-      "Lien direct indisponible : la procédure doit être publiée (et sa catégorie active).",
+      visible.APPID && visible.APPRESTRICT
+        ? `Lien direct indisponible : la procédure doit être publiée (et sa catégorie active), et vous devez avoir accès à l'application « ${visible.APPNAM} » à laquelle elle est réservée.`
+        : "Lien direct indisponible : la procédure doit être publiée (et sa catégorie active).",
     );
   }
 

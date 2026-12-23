@@ -11,6 +11,9 @@ versions et traçabilité.
 1. Jouer `sql/PROCS.tables.sql` (crée la base `PROCS`, ses tables, quelques
    catégories de départ et déclare l'application `PROCS` dans
    `USERSMANAGER.dbo.APPLICATIONS`). Script idempotent.
+   Puis `sql/PROCS.applications.sql` (affiliation aux applications UNIS et
+   catégories système), aussi à jouer sur une base existante **avant** de
+   déployer l'API. Script idempotent.
 2. Variables d'env (`config/env/*.env`) : `DB_APP_CODE_PROCS="PROCS"`,
    `DB_NAME_PROCS="PROCS"`. Optionnelles (`.env`) : `PROCS_EDITOR_PERMS`,
    `PROCS_MAX_FILE_MB`, `PROCS_PREVIEW`, `PROCS_SOFFICE_TIMEOUT_MS`,
@@ -24,7 +27,9 @@ versions et traçabilité.
      procédures publiées, accusé de lecture. Une procédure rangée dans
      une catégorie désactivée (elle-même ou un de ses parents) leur est
      masquée ; les rédacteurs la voient (`CAT.ACTIVE = false`,
-     `CAT.INACTIVENAME`).
+     `CAT.INACTIVENAME`). De même pour une procédure réservée aux
+     utilisateurs d'une application UNIS sur laquelle ils n'ont aucun droit
+     (voir « Applications UNIS »).
 4. (Recommandé) LibreOffice sur le serveur : aperçu PDF des documents Word
    dans le navigateur et extraction du texte des `.doc` / `.rtf`. Sans
    LibreOffice, les `.docx` / `.odt` / `.pdf` restent indexés ; les Word
@@ -51,11 +56,39 @@ Fichiers : `UPLOAD_PATH/PROCS/AAAA/MM/JJ/…` via `StorageService`, table
 `GET /versions/:verid/file` (authentifié, consultation tracée) — le front
 n'utilise pas l'URL statique `/api/uploads`.
 
+## Applications UNIS
+
+Une fiche peut être affiliée à une application (`PROCEDURES.APPID` →
+`USERSMANAGER.dbo.APPLICATIONS`). `APPRESTRICT = 1` (défaut quand une
+application est ajoutée) la réserve aux lecteurs qui ont un droit sur cette
+application, direct ou par groupe (`V_UserPermissions`, `PRMLVL > 0`,
+application active) ; `0` : simple information, visible de tous. La règle
+s'applique partout (liste, recherche, compteurs, fichier, texte, accusé de
+lecture, assistant). Les rédacteurs voient toutes les fiches. En simulation,
+ce sont les droits du compte simulé qui comptent.
+
+La catégorie (`CATID`) est obligatoire sans application, facultative avec :
+une fiche sans l'une ni l'autre est refusée (400, `utils.assertClassified`).
+
+Catégories système (`PROCCATEGORIES.SYSCODE`) : `APPROOT` = « Applications
+UNIS », `APP` = une par application active (hors services, `HOME` et `BAS`).
+Créées et renommées par `services.syncAppCategories` (à la lecture des
+catégories, une fois par minute au plus). Ni supprimables, ni renommables, ni
+déplaçables (409) ; description, couleur, icône et activation restent libres.
+Leur icône est le logo de l'application dans users-manager (`APPLOGO` =
+`APPLICATIONS.LOGLNK` : icône Font Awesome ou URL d'image), sauf si une autre
+icône que celle d'origine (`cube`) est choisie dans les paramètres.
+On ajoute des sous-catégories dans une application, pas directement dans
+« Applications UNIS ». La catégorie d'une application montre aussi les fiches
+qui lui sont affiliées mais rangées ailleurs (`LINKEDCOUNT`, en plus de
+`PROCCOUNT`). Les lecteurs ne reçoivent que celles où ils ont une
+procédure à lire.
+
 ## Recherche
 
 `GET /procedures?SEARCH=…` : chaque terme (accents/casse ignorés,
 `French_CI_AI` ; expressions entre guillemets groupées) doit figurer dans
-la référence, le titre, le résumé, le responsable, la catégorie, les
+la référence, le titre, le résumé, le responsable, l'application, la catégorie, les
 mots-clés **ou le texte de la version courante**. Tri par pertinence ;
 `SNIPPET` = extrait du document autour de la première occurrence.
 
@@ -81,7 +114,7 @@ pas, ex. PDF scanné).
 
 Générée par l'API à la création, jamais saisie (une valeur `REFCODE` envoyée
 est ignorée) : `PROC-` + 3 lettres de la catégorie racine sans accents
-(« Qualité » → `QUA`, sans catégorie : `GEN`) + numéro sur 3 chiffres, suivant
+(« Qualité » → `QUA`, application sans catégorie : `APP`) + numéro sur 3 chiffres, suivant
 pour ce préfixe (fiches supprimées comprises : jamais réattribué), ex.
 `PROC-QUA-001`. Figée ensuite, même si la fiche change de catégorie.
 `sql/PROCS.refcodes.sql` attribue une référence aux fiches existantes qui
@@ -95,6 +128,7 @@ n'en ont pas.
 | GET | `/categories` (`?ALL=true` rédacteurs) | tous |
 | POST / PUT | `/categories`, `/categories/:catid` | rédacteurs |
 | DELETE | `/categories/:catid` (inutilisée seulement : ni procédure, corbeille comprise, ni sous-catégorie ; sinon 409 — `CANDELETE` dans `GET /categories`) | rédacteurs |
+| GET | `/applications` (applications UNIS actives) | rédacteurs |
 | GET | `/procedures` (`SEARCH`, `CATID`, + `STATUS`, `OVERDUE`, `DLTD` rédacteurs) | tous |
 | POST | `/procedures` (multipart : champs + `file`) | rédacteurs |
 | GET | `/procedures/:prcid` | tous (publiées) |

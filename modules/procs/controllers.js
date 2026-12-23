@@ -16,7 +16,9 @@ import { logger } from "../../config/logger.config.js";
 
    Droits (cf. utils.getUserContext) :
      - tous les utilisateurs de l'application PROCS : recherche et lecture
-       des procédures PUBLIÉES (version courante), accusé de lecture ;
+       des procédures PUBLIÉES (version courante), accusé de lecture ; une
+       procédure réservée aux utilisateurs d'une application UNIS n'est
+       visible que de ceux qui y ont un droit ;
      - rédacteurs (PRMNAM ∈ PROCS_EDITOR_PERMS, défaut MODIFY_PERMS =
        DEV, SUPERADMIN, ADMIN) : tout le reste (brouillons, archives,
        création, modification, versions, publication, suppression,
@@ -46,7 +48,7 @@ const UPLOAD_TMP_PATH = process.env.UPLOAD_TMP_PATH || "tmp";
 
 export const ENTITY_TYPES = { DOCUMENT: "PROCVER", PREVIEW: "PROCPRV" };
 
-const PROCEDURE_FIELDS = ["REFCODE", "TITLE", "SUMMARY", "CATID", "OWNER", "REVIEWDAT", "KEYWORDS"];
+const PROCEDURE_FIELDS = ["REFCODE", "TITLE", "SUMMARY", "CATID", "APPID", "APPRESTRICT", "OWNER", "REVIEWDAT", "KEYWORDS"];
 
 const STATUS_ACTIONS = { PUBLISHED: "PUBLISH", ARCHIVED: "ARCHIVE", DRAFT: "UNPUBLISH" };
 
@@ -86,6 +88,29 @@ async function loadProcedure(ctx, PRCID, opts) {
   const row = await services.getProcedure(ctx, PRCID, opts);
   if (!row) throw new Error("DATA_NOT_FOUND");
   return row;
+}
+
+/**
+ * Application affiliée : contrôle `data.APPID` et complète `data.APPRESTRICT`
+ * (réservée par défaut dès qu'une application est ajoutée, jamais sans
+ * application). `before` : fiche avant modification.
+ */
+async function resolveApplication(data, before = null) {
+  if (data.APPID === undefined && data.APPRESTRICT === undefined) return;
+  const previous = before?.APPID ?? null;
+  const APPID = data.APPID === undefined ? previous : data.APPID;
+  if (!APPID) {
+    data.APPRESTRICT = false;
+    return;
+  }
+  if (APPID !== previous && !(await services.getApplication(APPID))) throw new Error("DATA_NOT_FOUND");
+  if (!previous) data.APPRESTRICT ??= true;
+}
+
+/** Nom d'une application pour le journal. */
+async function applicationName(APPID) {
+  if (!APPID) return null;
+  return (await services.getApplication(APPID))?.APPNAM ?? `#${APPID}`;
 }
 
 async function buildProcedure(ctx, PRCID, opts) {
@@ -316,10 +341,17 @@ export async function createProcedure(req) {
     const data = await params(req, v.procedureCreateSchema);
     const file = describeUpload(req.file);
 
-    if (!(await services.getCategory(data.CATID))) throw new Error("DATA_NOT_FOUND");
+    utils.assertClassified(data);
+    if (data.CATID && !(await services.getCategory(data.CATID))) throw new Error("DATA_NOT_FOUND");
 
-    // Référence générée d'après la catégorie racine (PROC-QUA-001), figée ensuite.
-    const REFPREFIX = utils.refcodePrefix(await services.getRootCategoryName(data.CATID));
+    await resolveApplication(data);
+
+    // Référence générée d'après la catégorie racine (PROC-QUA-001), figée
+    // ensuite. Sans catégorie (application seule) : PROC-APP-, comme les
+    // fiches rangées dans « Applications UNIS ».
+    const REFPREFIX = utils.refcodePrefix(
+      data.CATID ? await services.getRootCategoryName(data.CATID) : "Applications UNIS",
+    );
     const { PRCID, VERID, REFCODE } = await services.createProcedure({ ...data, REFPREFIX }, file, ctx.USRID);
 
     let stored;
@@ -341,6 +373,9 @@ export async function createProcedure(req) {
         FILE: file.ORIGINALNAME,
         CHECKSUM: stored.CHECKSUMSHA256,
         COMMENT: data.COMMENT ?? null,
+        ...(data.APPID
+          ? { APPID: await applicationName(data.APPID), APPRESTRICT: data.APPRESTRICT }
+          : {}),
         ...(data.CONTENTTEXT ? { CONTENTTEXT: textSummary(data.CONTENTTEXT) } : {}),
       },
     });
@@ -379,11 +414,29 @@ export async function updateProcedure(req) {
 
   if (data.CATID && !(await services.getCategory(data.CATID))) throw new Error("DATA_NOT_FOUND");
 
+  // Seulement si la catégorie ou l'application est envoyée : une ancienne
+  // fiche sans l'une ni l'autre reste modifiable.
+  if (data.CATID !== undefined || data.APPID !== undefined) {
+    utils.assertClassified({
+      CATID: data.CATID === undefined ? before.CATID : data.CATID,
+      APPID: data.APPID === undefined ? before.APPID : data.APPID,
+    });
+  }
+
+  await resolveApplication(data, before);
+
   const changes = utils.diffFields(
     { ...before, KEYWORDS: await services.getKeywords(prcid) },
     data,
     PROCEDURE_FIELDS,
   );
+  // Le journal garde le nom de l'application, pas son identifiant.
+  if (changes.APPID) {
+    changes.APPID = {
+      from: await applicationName(changes.APPID.from),
+      to: await applicationName(changes.APPID.to),
+    };
+  }
 
   // Texte de la version en vigueur saisi à la main (remplace le texte extrait).
   let textChanged = false;
@@ -780,8 +833,37 @@ export async function getStats(req) {
    Catégories
 ───────────────────────────────────────────── */
 
+/** Délai entre deux mises à jour des catégories des applications UNIS. */
+const APP_CATEGORIES_SYNC_MS = 60_000;
+let appCategoriesSync = { at: 0, promise: Promise.resolve() };
+
+/**
+ * Tient à jour les catégories « Applications UNIS › <application> » (nouvelle
+ * application, nouveau nom), au plus une fois par minute. Un échec est
+ * journalisé et n'empêche pas de lire les catégories.
+ */
+function syncAppCategories() {
+  if (Date.now() - appCategoriesSync.at >= APP_CATEGORIES_SYNC_MS) {
+    const promise = Promise.resolve()
+      .then(() => services.syncAppCategories())
+      .then((changed) => {
+        if (changed) emit("procs.categories.updated", {});
+      })
+      .catch((err) => logger.error(`[PROCS][CATEGORIES] Applications UNIS non synchronisées : ${err.message}`));
+    appCategoriesSync = { at: Date.now(), promise };
+  }
+  return appCategoriesSync.promise;
+}
+
+/** Applications UNIS auxquelles une procédure peut être affiliée (rédacteurs). */
+export async function getApplications(req) {
+  utils.assertEditor(utils.getUserContext(req));
+  return services.getApplications();
+}
+
 export async function getCategories(req) {
   const ctx = utils.getUserContext(req);
+  await syncAppCategories();
   const { ALL } = await params(req, v.categoryListQuerySchema);
   const rows = await services.getCategories(ctx, { includeInactive: ctx.ISEDITOR && !!ALL });
   return rows.map(utils.formatCategory);
@@ -812,8 +894,11 @@ export async function updateCategory(req) {
   const { catid } = await params(req, v.catidParamSchema);
   const data = await params(req, v.categoryUpdateSchema);
 
-  if (!(await services.getCategory(catid))) throw new Error("DATA_NOT_FOUND");
-  if (data.PARENTID !== undefined) await assertValidParent(data.PARENTID, catid);
+  const category = await services.getCategory(catid);
+  if (!category) throw new Error("DATA_NOT_FOUND");
+  const systemError = utils.systemCategoryError(category, data);
+  if (systemError) throw utils.httpError(409, systemError);
+  if (!category.SYSCODE && data.PARENTID !== undefined) await assertValidParent(data.PARENTID, catid);
 
   await services.updateCategory(catid, data, ctx.USRID);
   emit("procs.categories.updated", { CATID: catid });
@@ -831,6 +916,10 @@ export async function deleteCategory(req) {
 
   const category = await services.getCategory(catid);
   if (!category) throw new Error("DATA_NOT_FOUND");
+
+  if (category.SYSCODE) {
+    throw utils.httpError(409, `« ${category.NAME} » est une catégorie créée automatiquement : elle ne peut pas être supprimée.`);
+  }
 
   const error = utils.categoryDeleteError(await services.getCategoryUsage(catid));
   if (error) throw utils.httpError(409, `Impossible de supprimer « ${category.NAME} » : ${error}`);

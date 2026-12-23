@@ -206,7 +206,7 @@ describe("Intégration :: /api/procs", () => {
     expect(broadcastToAll).toHaveBeenCalledWith({ type: "procs.procedure.created", payload: { PRCID: 7 } });
   });
 
-  it("POST /procedures sans catégorie → 400", async () => {
+  it("POST /procedures sans catégorie ni application → 400", async () => {
     const res = await request(app)
       .post("/api/procs/procedures")
       .set(auth("admin"))
@@ -214,6 +214,22 @@ describe("Intégration :: /api/procs", () => {
       .attach("file", Buffer.from("%PDF-1.4"), "a.pdf");
     expect(res.status).toBe(400);
     expect(services.createProcedure).not.toHaveBeenCalled();
+  });
+
+  it("POST /procedures sans catégorie mais avec une application : créée, référence PROC-APP-", async () => {
+    services.getApplication.mockResolvedValue({ APPID: 20, APPNAM: "Fiches" });
+    services.createProcedure.mockResolvedValue({ PRCID: 7, VERID: 11 });
+    services.getProcedure.mockResolvedValue(PROC_ROW);
+    services.getVersions.mockResolvedValue([]);
+    const res = await request(app)
+      .post("/api/procs/procedures")
+      .set(auth("admin"))
+      .field("TITLE", "Saisir une fiche")
+      .field("CATID", "")
+      .field("APPID", "20")
+      .attach("file", Buffer.from("%PDF-1.4"), "a.pdf");
+    expect(res.status).toBe(201);
+    expect(services.createProcedure.mock.calls[0][0]).toMatchObject({ CATID: null, APPID: 20, REFPREFIX: "PROC-APP-" });
   });
 
   it("GET /procedures : filtre DIRECT transmis (masquer les sous-catégories)", async () => {
@@ -305,6 +321,74 @@ describe("Intégration :: /api/procs", () => {
         DETAILS: { TITLE: { from: "Nettoyage des cuves", to: "Nettoyage des cuves inox" } },
       }),
     );
+  });
+
+  describe("application UNIS affiliée", () => {
+    const update = async (before, body) => {
+      services.getProcedureRow.mockResolvedValue({ ...PROC_ROW, APPID: null, APPRESTRICT: false, ...before });
+      services.getKeywords.mockResolvedValue([]);
+      services.getProcedure.mockResolvedValue(PROC_ROW);
+      services.getVersions.mockResolvedValue([]);
+      services.getApplication.mockImplementation(async (id) => (id === 20 ? { APPID: 20, APPNAM: "Fiches" } : null));
+      return request(app).put("/api/procs/procedures/7").set(auth("admin")).send(body);
+    };
+
+    it("ajoutée : fiche réservée par défaut, nom de l'application au journal", async () => {
+      const res = await update({}, { APPID: "20" });
+      expect(res.status).toBe(200);
+      expect(services.updateProcedure.mock.calls[0][1]).toMatchObject({ APPID: 20, APPRESTRICT: true });
+      expect(services.addHistory.mock.calls[0][0].DETAILS).toEqual({
+        APPID: { from: null, to: "Fiches" },
+        APPRESTRICT: { from: false, to: true },
+      });
+    });
+
+    it("choix « visible de tous » respecté", async () => {
+      await update({}, { APPID: "20", APPRESTRICT: false });
+      expect(services.updateProcedure.mock.calls[0][1]).toMatchObject({ APPID: 20, APPRESTRICT: false });
+    });
+
+    it("retirée : plus de restriction", async () => {
+      await update({ APPID: 20, APPRESTRICT: true }, { APPID: "", APPRESTRICT: true });
+      expect(services.updateProcedure.mock.calls[0][1]).toMatchObject({ APPID: null, APPRESTRICT: false });
+    });
+
+    it("catégorie retirée : acceptée avec une application, refusée sans", async () => {
+      expect((await update({ APPID: 20 }, { CATID: "" })).status).toBe(200);
+      expect(services.updateProcedure.mock.calls[0][1]).toMatchObject({ CATID: null });
+      services.updateProcedure.mockClear();
+      expect((await update({}, { CATID: "" })).status).toBe(400);
+      expect((await update({ CATID: null, APPID: 20 }, { APPID: "" })).status).toBe(400);
+      expect(services.updateProcedure).not.toHaveBeenCalled();
+      // Ni catégorie ni application envoyée : ancienne fiche modifiable.
+      expect((await update({ CATID: null }, { TITLE: "Autre titre" })).status).toBe(200);
+    });
+
+    it("inconnue → refusée", async () => {
+      const res = await update({}, { APPID: "99" });
+      expect(res.status).toBe(404);
+      expect(services.updateProcedure).not.toHaveBeenCalled();
+    });
+
+    it("GET /applications : réservé aux rédacteurs", async () => {
+      services.getApplications.mockResolvedValue([{ APPID: 20 }]);
+      expect((await request(app).get("/api/procs/applications").set(auth("reader"))).status).toBe(460);
+      expect((await request(app).get("/api/procs/applications").set(auth("admin"))).body.data).toEqual([{ APPID: 20 }]);
+    });
+
+    it("catégorie d'application : ni supprimée ni renommée (409)", async () => {
+      services.getCategory.mockResolvedValue({ CATID: 9, PARENTID: 8, NAME: "Fiches", SYSCODE: "APP", APPID: 20 });
+      expect((await request(app).delete("/api/procs/categories/9").set(auth("admin"))).status).toBe(409);
+      expect((await request(app).put("/api/procs/categories/9").set(auth("admin")).send({ NAME: "X" })).status).toBe(409);
+      expect(services.deleteCategory).not.toHaveBeenCalled();
+      expect(services.updateCategory).not.toHaveBeenCalled();
+    });
+
+    it("GET /categories répond même si la synchronisation des applications échoue", async () => {
+      services.syncAppCategories.mockRejectedValue(new Error("SQL"));
+      services.getCategories.mockResolvedValue([]);
+      expect((await request(app).get("/api/procs/categories").set(auth("reader"))).status).toBe(200);
+    });
   });
 
   it("PUT /procedures/:prcid/status : publication sans document → 409", async () => {

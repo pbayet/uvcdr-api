@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { categoryDeleteError, checkCategoryPlacement, formatProcedure } from "../../../../modules/procs/utils.js";
+import { assertClassified, categoryDeleteError, checkCategoryPlacement, formatProcedure } from "../../../../modules/procs/utils.js";
 import { procedureCreateSchema, procedureUpdateSchema } from "../../../../modules/procs/validators.js";
 
 // Arborescence de test :
@@ -44,12 +44,18 @@ describe("procs :: arborescence des catégories (3 niveaux)", () => {
 });
 
 describe("procs :: catégorie d'une procédure", () => {
-  it("est obligatoire à la création, jamais retirée en modification", () => {
-    expect(() => procedureCreateSchema.parse({ TITLE: "A" })).toThrow(/catégorie est obligatoire/);
-    expect(() => procedureCreateSchema.parse({ TITLE: "A", CATID: "" })).toThrow();
+  it("vide : aucune ; absente : inchangée en modification", () => {
+    expect(procedureCreateSchema.parse({ TITLE: "A", CATID: "" }).CATID).toBeNull();
     expect(procedureCreateSchema.parse({ TITLE: "A", CATID: "3" }).CATID).toBe(3);
-    expect(() => procedureUpdateSchema.parse({ CATID: null })).toThrow();
+    expect(() => procedureCreateSchema.parse({ TITLE: "A", CATID: "abc" })).toThrow();
+    expect(procedureUpdateSchema.parse({ CATID: "" }).CATID).toBeNull();
     expect(procedureUpdateSchema.parse({ TITLE: "B" }).CATID).toBeUndefined();
+  });
+
+  it("est obligatoire sauf si une application est affiliée", () => {
+    expect(() => assertClassified({ CATID: null, APPID: null })).toThrow(/catégorie est obligatoire/);
+    expect(() => assertClassified({ CATID: 3, APPID: null })).not.toThrow();
+    expect(() => assertClassified({ CATID: null, APPID: 20 })).not.toThrow();
   });
 
   it("expose le chemin complet de la catégorie", () => {

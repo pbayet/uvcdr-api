@@ -401,6 +401,7 @@ const lireProcedure = {
       titre: proc.TITLE,
       resume: proc.SUMMARY,
       categorie: categoryPath(proc),
+      application: proc.APP?.APPNAM,
       responsable: proc.OWNER,
       statut: STATUS_LABELS[proc.STATUS],
       version: proc.CURRENT?.VERNUM,
@@ -434,7 +435,7 @@ const listerCategories = {
     return {
       total: rows.length,
       categories: rows
-        .map((c) => ({ categorie: path(c), procedures: c.PROCCOUNT ?? 0 }))
+        .map((c) => ({ categorie: path(c), procedures: (c.PROCCOUNT ?? 0) + (c.LINKEDCOUNT ?? 0) }))
         .sort((a, b) => a.categorie.localeCompare(b.categorie, "fr"))
         .slice(0, 80),
     };

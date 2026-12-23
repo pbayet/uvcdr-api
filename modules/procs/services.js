@@ -1,24 +1,29 @@
 import sql from "mssql";
 import { runQuery } from "../../core/utils/db.utils.js";
+import { SYSCODES, visibleCategories } from "./utils.js";
 
 /* ═══════════════════════════════════════════════════════════════
    PROCS — Services (Procédures UVCDR)
-   Tables (cf. sql/PROCS.tables.sql) :
+   Tables (cf. sql/PROCS.tables.sql, sql/PROCS.applications.sql) :
      PROCCATEGORIES, PROCEDURES, PROCKEYWORDS, PROCVERSIONS,
      PROCHISTORY, PROCCONSULTS, PROCACKS
    Cross-base :
      USERSMANAGER.dbo.USERS             (noms des auteurs / lecteurs)
+     USERSMANAGER.dbo.APPLICATIONS      (application affiliée à une fiche)
+     USERSMANAGER.dbo.V_UserPermissions (droits du lecteur sur l'application)
      APPATTACHMENTS (connexion "attachments") : fichiers déposés
 
    Visibilité (cf. `VISIBILITY`) :
      - rédacteur (ISEDITOR) : toutes les fiches (brouillons, archivées et,
        sur demande, supprimées) ;
      - lecteur : fiches publiées non supprimées ayant une version courante,
-       dont la catégorie et ses parents sont actifs (CATEGORY_CHAIN_ACTIVE).
+       dont la catégorie et ses parents sont actifs (CATEGORY_CHAIN_ACTIVE)
+       et, si la fiche est réservée aux utilisateurs d'une application,
+       sur laquelle il a un droit (APP_ACCESS).
 
    Recherche : chaque terme (accents et casse ignorés, French_CI_AI) doit
    apparaître dans au moins un des champs : référence, titre, résumé,
-   responsable, catégorie, mots-clés ou TEXTE DU DOCUMENT (version
+   responsable, application, catégorie, mots-clés ou TEXTE DU DOCUMENT (version
    courante, PROCVERSIONS.CONTENTTEXT). Classement par pertinence (titre >
    référence > mots-clés > résumé > catégorie > contenu), extrait du texte
    autour de la première occurrence trouvée.
@@ -91,10 +96,24 @@ const TERMS_TABLE = `OPENJSON(@TERMS) WITH (RAWTERM NVARCHAR(100) '$.raw', LIKEP
  */
 const CATEGORY_CHAIN_ACTIVE = `(ISNULL(c.ACTIVE, 1) = 1 AND ISNULL(pc.ACTIVE, 1) = 1 AND ISNULL(gpc.ACTIVE, 1) = 1)`;
 
+/**
+ * Fiche (alias p) réservée aux utilisateurs d'une application : @USRID doit y
+ * avoir un droit, direct ou par groupe (PRMLVL > 0, comme les applications de
+ * l'accueil). Application désactivée : plus personne n'y a accès.
+ */
+const APP_ACCESS = `(p.APPID IS NULL OR p.APPRESTRICT = 0 OR EXISTS (
+  SELECT 1 FROM USERSMANAGER.dbo.V_UserPermissions AS up
+  WHERE up.USRID = @USRID AND up.APPID = p.APPID AND up.PRMLVL > 0 AND up.APPACTV = 1
+))`;
+
+/** Applications UNIS (alias a) : ni les services (Unisson), ni le portail. */
+const IS_UNIS_APP = `(a.ACTIVE = 1 AND a.APPTYP = 'APP' AND a.APPCOD NOT IN (N'HOME', N'BAS'))`;
+
 const SELECT_PROCEDURE_COLUMNS = `
   p.PRCID, p.REFCODE, p.TITLE, p.SUMMARY, p.OWNER, p.STATUS, p.REVIEWDAT,
   p.PUBDAT, p.DLTD, p.CREDAT, p.UPDDAT, p.CREUSR, p.UPDUSR,
   ${USER_NAME("uc")} AS CREUSRNAM, ${USER_NAME("uu")} AS UPDUSRNAM,
+  p.APPID, p.APPRESTRICT, ap.APPCOD, ap.APPNAM, ap.LOGLNK AS APPLOGO,
   p.CATID, c.NAME AS CATNAME,
   -- Couleur et icône : celles de la catégorie, sinon héritées de ses parents.
   COALESCE(c.COLOR, pc.COLOR, gpc.COLOR) AS CATCOLOR, COALESCE(c.ICON, pc.ICON, gpc.ICON) AS CATICON,
@@ -121,6 +140,7 @@ LEFT JOIN dbo.PROCVERSIONS AS v ON v.VERID = p.CURVERID
 LEFT JOIN dbo.PROCCATEGORIES AS c ON c.CATID = p.CATID
 LEFT JOIN dbo.PROCCATEGORIES AS pc ON pc.CATID = c.PARENTID
 LEFT JOIN dbo.PROCCATEGORIES AS gpc ON gpc.CATID = pc.PARENTID
+LEFT JOIN USERSMANAGER.dbo.APPLICATIONS AS ap ON ap.APPID = p.APPID
 LEFT JOIN USERSMANAGER.dbo.USERS AS uc ON uc.USRID = p.CREUSR
 LEFT JOIN USERSMANAGER.dbo.USERS AS uu ON uu.USRID = p.UPDUSR
 `;
@@ -130,7 +150,7 @@ const VISIBILITY = `
   (
     (@ISEDITOR = 1 AND p.DLTD = @DLTD)
     OR (@ISEDITOR = 0 AND p.DLTD = 0 AND p.STATUS = 'PUBLISHED' AND p.CURVERID IS NOT NULL
-        AND ${CATEGORY_CHAIN_ACTIVE})
+        AND ${CATEGORY_CHAIN_ACTIVE} AND ${APP_ACCESS})
   )
 `;
 
@@ -175,6 +195,7 @@ export async function listProcedures(ctx, filters = {}) {
       + CASE WHEN ${KEYWORD_MATCH} THEN 60 ELSE 0 END
       + CASE WHEN ${MATCH("ISNULL(p.SUMMARY, N'')")} THEN 30 ELSE 0 END
       + CASE WHEN ${MATCH("ISNULL(c.NAME, N'')")} OR ${MATCH("ISNULL(pc.NAME, N'')")} OR ${MATCH("ISNULL(gpc.NAME, N'')")} THEN 20 ELSE 0 END
+      + CASE WHEN ${MATCH("ISNULL(ap.APPNAM, N'')")} THEN 20 ELSE 0 END
       + CASE WHEN ${MATCH("ISNULL(p.OWNER, N'')")} THEN 15 ELSE 0 END
       + CASE WHEN ${MATCH("ISNULL(v.CONTENTTEXT, N'')")} THEN 10 ELSE 0 END
       AS S
@@ -202,7 +223,14 @@ export async function listProcedures(ctx, filters = {}) {
     -- Catégorie : la procédure y est rangée directement, ou (sauf @DIRECT)
     -- dans une sous-catégorie ou sous-sous-catégorie (3 niveaux au plus).
     AND (@CATID IS NULL OR p.CATID = @CATID
-         OR (@DIRECT = 0 AND (c.PARENTID = @CATID OR pc.PARENTID = @CATID)))
+         OR (@DIRECT = 0 AND (c.PARENTID = @CATID OR pc.PARENTID = @CATID))
+         -- Catégorie d'une application : aussi les fiches qui lui sont
+         -- affiliées, où qu'elles soient rangées (idem pour « Applications UNIS »).
+         OR EXISTS (
+           SELECT 1 FROM dbo.PROCCATEGORIES AS ac
+           WHERE ac.SYSCODE = '${SYSCODES.APP}' AND ac.APPID = p.APPID
+             AND (ac.CATID = @CATID OR (@DIRECT = 0 AND ac.PARENTID = @CATID))
+         ))
     AND (@STATUS IS NULL OR p.STATUS = @STATUS)
     AND (@OVERDUE = 0 OR (p.REVIEWDAT IS NOT NULL AND p.REVIEWDAT < CAST(GETDATE() AS DATE)))
     ${
@@ -214,6 +242,7 @@ export async function listProcedures(ctx, filters = {}) {
         OR ${MATCH("ISNULL(p.REFCODE, N'')")}
         OR ${MATCH("ISNULL(p.SUMMARY, N'')")}
         OR ${MATCH("ISNULL(p.OWNER, N'')")}
+        OR ${MATCH("ISNULL(ap.APPNAM, N'')")}
         OR ${MATCH("ISNULL(c.NAME, N'')")}
         OR ${MATCH("ISNULL(pc.NAME, N'')")}
         OR ${MATCH("ISNULL(gpc.NAME, N'')")}
@@ -253,7 +282,7 @@ export async function getProcedure(ctx, PRCID, { includeDeleted = false } = {}) 
       AND (
         (@ISEDITOR = 1 AND (@INCLUDEDELETED = 1 OR p.DLTD = 0))
         OR (@ISEDITOR = 0 AND p.DLTD = 0 AND p.STATUS = 'PUBLISHED' AND p.CURVERID IS NOT NULL
-            AND ${CATEGORY_CHAIN_ACTIVE})
+            AND ${CATEGORY_CHAIN_ACTIVE} AND ${APP_ACCESS})
       )
     `,
     inputs: {
@@ -338,8 +367,8 @@ export async function createProcedure(data, file, USRID) {
     DECLARE @REFCODE NVARCHAR(50) =
       @REFPREFIX + CASE WHEN @NUM < 1000 THEN RIGHT('00' + CAST(@NUM AS VARCHAR(10)), 3) ELSE CAST(@NUM AS VARCHAR(10)) END;
 
-    INSERT INTO dbo.PROCEDURES (REFCODE, TITLE, SUMMARY, CATID, OWNER, REVIEWDAT, STATUS, CREUSR, CREDAT)
-    VALUES (@REFCODE, @TITLE, @SUMMARY, @CATID, @OWNER, @REVIEWDAT, 'DRAFT', @USRID, SYSDATETIME());
+    INSERT INTO dbo.PROCEDURES (REFCODE, TITLE, SUMMARY, CATID, APPID, APPRESTRICT, OWNER, REVIEWDAT, STATUS, CREUSR, CREDAT)
+    VALUES (@REFCODE, @TITLE, @SUMMARY, @CATID, @APPID, @APPRESTRICT, @OWNER, @REVIEWDAT, 'DRAFT', @USRID, SYSDATETIME());
 
     DECLARE @PRCID INT = SCOPE_IDENTITY();
 
@@ -364,6 +393,8 @@ export async function createProcedure(data, file, USRID) {
       TITLE: { type: sql.NVarChar(255), value: data.TITLE },
       SUMMARY: { type: sql.NVarChar(2000), value: data.SUMMARY ?? null },
       CATID: { type: sql.Int, value: data.CATID ?? null },
+      APPID: { type: sql.Int, value: data.APPID ?? null },
+      APPRESTRICT: { type: sql.Bit, value: data.APPRESTRICT ? 1 : 0 },
       OWNER: { type: sql.NVarChar(150), value: data.OWNER ?? null },
       REVIEWDAT: { type: sql.Date, value: data.REVIEWDAT ?? null },
       KEYWORDS: { type: sql.NVarChar(sql.MAX), value: JSON.stringify(data.KEYWORDS ?? []) },
@@ -391,6 +422,8 @@ const UPDATABLE = {
   TITLE: sql.NVarChar(255),
   SUMMARY: sql.NVarChar(2000),
   CATID: sql.Int,
+  APPID: sql.Int,
+  APPRESTRICT: sql.Bit,
   OWNER: sql.NVarChar(150),
   REVIEWDAT: sql.Date,
 };
@@ -865,6 +898,89 @@ export async function acknowledge(PRCID, VERID, USRID) {
 }
 
 /* -------------------------------------------------------------------------- */
+/*                             APPLICATIONS UNIS                              */
+/* -------------------------------------------------------------------------- */
+
+/** Applications UNIS actives, proposées à l'affiliation d'une fiche. */
+export async function getApplications() {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SELECT a.APPID, a.APPCOD, a.APPNAM, NULLIF(LTRIM(RTRIM(a.LOGLNK)), N'') AS APPLOGO
+    FROM USERSMANAGER.dbo.APPLICATIONS AS a
+    WHERE ${IS_UNIS_APP}
+    ORDER BY a.APPNAM
+    `,
+  });
+  return result.recordset;
+}
+
+/** Une application, même désactivée (fiche déjà affiliée, journal). */
+export async function getApplication(APPID) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `SELECT APPID, APPCOD, APPNAM FROM USERSMANAGER.dbo.APPLICATIONS WHERE APPID = @APPID`,
+    inputs: { APPID: { type: sql.Int, value: APPID } },
+  });
+  return result.recordset[0] ?? null;
+}
+
+/**
+ * Catégories système : crée « Applications UNIS » et une sous-catégorie par
+ * application active qui n'en a pas encore, et suit les changements de nom.
+ * Une application désactivée garde sa catégorie (cf. utils.visibleCategories).
+ * Renvoie le nombre de catégories créées ou renommées.
+ */
+export async function syncAppCategories() {
+  const APPNAME = `LEFT(ISNULL(NULLIF(LTRIM(RTRIM(a.APPNAM)), N''), a.APPCOD), 100)`;
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+
+    DECLARE @CHANGED INT = 0;
+    DECLARE @ROOT INT = (
+      SELECT CATID FROM dbo.PROCCATEGORIES WITH (UPDLOCK, HOLDLOCK) WHERE SYSCODE = '${SYSCODES.APPROOT}'
+    );
+
+    IF @ROOT IS NULL
+    BEGIN
+      INSERT INTO dbo.PROCCATEGORIES (PARENTID, NAME, COLOR, ICON, SORTORD, ACTIVE, SYSCODE)
+      SELECT NULL, N'Applications UNIS', '#1565c0', 'table-cells-large', ISNULL(MAX(SORTORD), 0) + 10, 1, '${SYSCODES.APPROOT}'
+      FROM dbo.PROCCATEGORIES;
+      SET @ROOT = SCOPE_IDENTITY();
+      SET @CHANGED = 1;
+    END;
+
+    -- Ancienne couleur d'origine, trop sombre : remplacée si la catégorie n'a
+    -- jamais été modifiée dans les paramètres (UPDDAT vide).
+    UPDATE dbo.PROCCATEGORIES SET COLOR = '#1565c0'
+    WHERE CATID = @ROOT AND COLOR = '#4527a0' AND UPDDAT IS NULL;
+    SET @CHANGED = @CHANGED + @@ROWCOUNT;
+
+    INSERT INTO dbo.PROCCATEGORIES (PARENTID, NAME, ICON, SORTORD, ACTIVE, SYSCODE, APPID)
+    SELECT @ROOT, ${APPNAME}, 'cube', 0, 1, '${SYSCODES.APP}', a.APPID
+    FROM USERSMANAGER.dbo.APPLICATIONS AS a
+    WHERE ${IS_UNIS_APP}
+      AND NOT EXISTS (SELECT 1 FROM dbo.PROCCATEGORIES AS c WHERE c.APPID = a.APPID);
+    SET @CHANGED = @CHANGED + @@ROWCOUNT;
+
+    UPDATE c SET NAME = ${APPNAME}, UPDDAT = SYSDATETIME()
+    FROM dbo.PROCCATEGORIES AS c
+    INNER JOIN USERSMANAGER.dbo.APPLICATIONS AS a ON a.APPID = c.APPID
+    WHERE c.SYSCODE = '${SYSCODES.APP}'
+      AND c.NAME COLLATE Latin1_General_BIN2 <> ${APPNAME} COLLATE Latin1_General_BIN2;
+    SET @CHANGED = @CHANGED + @@ROWCOUNT;
+
+    COMMIT TRANSACTION;
+    SELECT @CHANGED AS CHANGED;
+    `,
+  });
+  return result.recordset[0].CHANGED;
+}
+
+/* -------------------------------------------------------------------------- */
 /*                                 CATÉGORIES                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -874,28 +990,48 @@ export async function getCategories(ctx, { includeInactive = false } = {}) {
     query: `
     SELECT
       c.CATID, c.PARENTID, c.NAME, c.DESCR, c.COLOR, c.ICON, c.SORTORD, c.ACTIVE,
-      c.CREDAT, c.UPDDAT,
+      c.CREDAT, c.UPDDAT, c.SYSCODE, c.APPID, a.LOGLNK AS APPLOGO,
+      CASE WHEN ${IS_UNIS_APP} THEN 1 ELSE 0 END AS APPACTIVE,
       (SELECT COUNT(*) FROM dbo.PROCEDURES AS p
         WHERE p.CATID = c.CATID AND p.DLTD = 0
-          AND (@ISEDITOR = 1 OR (p.STATUS = 'PUBLISHED' AND p.CURVERID IS NOT NULL))) AS PROCCOUNT,
-      -- Supprimable : aucune procédure (corbeille comprise) ni sous-catégorie.
+          AND (@ISEDITOR = 1 OR (p.STATUS = 'PUBLISHED' AND p.CURVERID IS NOT NULL AND ${APP_ACCESS}))) AS PROCCOUNT,
+      -- Catégorie système : fiches affiliées à l'application (à l'une des
+      -- applications pour la racine) mais rangées hors de cette branche.
+      CASE WHEN c.SYSCODE IS NULL THEN 0 ELSE (
+        SELECT COUNT(*) FROM dbo.PROCEDURES AS p
+        LEFT JOIN dbo.PROCCATEGORIES AS k ON k.CATID = p.CATID
+        LEFT JOIN dbo.PROCCATEGORIES AS kp ON kp.CATID = k.PARENTID
+        WHERE p.DLTD = 0
+          AND (@ISEDITOR = 1 OR (p.STATUS = 'PUBLISHED' AND p.CURVERID IS NOT NULL AND ${APP_ACCESS}
+            AND ISNULL(k.ACTIVE, 1) = 1 AND ISNULL(kp.ACTIVE, 1) = 1
+            AND NOT EXISTS (SELECT 1 FROM dbo.PROCCATEGORIES AS kg WHERE kg.CATID = kp.PARENTID AND kg.ACTIVE = 0)))
+          AND EXISTS (
+            SELECT 1 FROM dbo.PROCCATEGORIES AS ac
+            WHERE ac.SYSCODE = '${SYSCODES.APP}' AND ac.APPID = p.APPID AND c.CATID IN (ac.CATID, ac.PARENTID)
+          )
+          AND ISNULL(p.CATID, 0) <> c.CATID AND ISNULL(k.PARENTID, 0) <> c.CATID AND ISNULL(kp.PARENTID, 0) <> c.CATID
+      ) END AS LINKEDCOUNT,
+      -- Supprimable : aucune procédure (corbeille comprise) ni sous-catégorie
+      -- (sauf catégorie système, cf. utils.formatCategory).
       CASE WHEN NOT EXISTS (SELECT 1 FROM dbo.PROCEDURES AS p WHERE p.CATID = c.CATID)
             AND NOT EXISTS (SELECT 1 FROM dbo.PROCCATEGORIES AS sc WHERE sc.PARENTID = c.CATID)
         THEN 1 ELSE 0 END AS CANDELETE
     FROM dbo.PROCCATEGORIES AS c
     LEFT JOIN dbo.PROCCATEGORIES AS pc ON pc.CATID = c.PARENTID
     LEFT JOIN dbo.PROCCATEGORIES AS gpc ON gpc.CATID = pc.PARENTID
+    LEFT JOIN USERSMANAGER.dbo.APPLICATIONS AS a ON a.APPID = c.APPID
     -- Sans @INCLUDEINACTIVE : catégories actives dont les parents le sont aussi
     -- (une sous-catégorie d'une catégorie désactivée est masquée avec elle).
     WHERE (@INCLUDEINACTIVE = 1 OR ${CATEGORY_CHAIN_ACTIVE})
     ORDER BY c.SORTORD, c.NAME
     `,
     inputs: {
+      USRID: { type: sql.Int, value: ctx.USRID },
       ISEDITOR: { type: sql.Bit, value: ctx.ISEDITOR ? 1 : 0 },
       INCLUDEINACTIVE: { type: sql.Bit, value: includeInactive ? 1 : 0 },
     },
   });
-  return result.recordset;
+  return visibleCategories(result.recordset, ctx.ISEDITOR);
 }
 
 export async function getCategory(CATID) {
@@ -911,7 +1047,7 @@ export async function getCategory(CATID) {
 export async function getCategoryLinks() {
   const result = await runQuery({
     moduleUrl: import.meta.url,
-    query: `SELECT CATID, PARENTID FROM dbo.PROCCATEGORIES`,
+    query: `SELECT CATID, PARENTID, SYSCODE FROM dbo.PROCCATEGORIES`,
   });
   return result.recordset;
 }

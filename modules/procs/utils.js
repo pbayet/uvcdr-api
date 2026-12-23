@@ -116,6 +116,12 @@ export function formatProcedure(row) {
           ].filter(Boolean),
         }
       : null,
+    // Application UNIS affiliée ; APPRESTRICT : fiche visible des seuls
+    // lecteurs qui ont un droit sur elle (cf. services.APP_ACCESS).
+    APP: row.APPID
+      ? { APPID: row.APPID, APPCOD: row.APPCOD ?? null, APPNAM: row.APPNAM ?? row.APPCOD ?? `Application #${row.APPID}`, APPLOGO: row.APPLOGO?.trim() || null }
+      : null,
+    APPRESTRICT: !!row.APPID && !!row.APPRESTRICT,
     KEYWORDS: splitKeywords(row.KEYWORDS),
     VERSIONCOUNT: row.VERSIONCOUNT ?? 0,
     CURRENT: row.CURVERID
@@ -207,7 +213,6 @@ export function formatReader(row) {
   };
 }
 
-/** Profondeur maximale de l'arborescence des catégories. */
 /* ─────────────────────────────────────────────
    Référence générée (PROC-QUA-001)
 ───────────────────────────────────────────── */
@@ -231,12 +236,69 @@ export function refcodePrefix(rootCategoryName) {
   return `PROC-${letters || "GEN"}-`;
 }
 
+/**
+ * Une fiche est rangée dans une catégorie ou affiliée à une application
+ * UNIS (ou les deux) : sans l'une ni l'autre, elle serait introuvable en
+ * naviguant.
+ */
+export function assertClassified({ CATID, APPID }) {
+  if (!CATID && !APPID) {
+    throw httpError(400, "La catégorie est obligatoire si aucune application UNIS n'est choisie.");
+  }
+}
+
 /** Numéro sur 3 chiffres au moins (1 → « 001 », 1234 → « 1234 »). */
 export function formatRefcode(prefix, num) {
   return `${prefix}${String(num).padStart(3, "0")}`;
 }
 
+/** Profondeur maximale de l'arborescence des catégories. */
 export const MAX_CATEGORY_DEPTH = 3;
+
+/**
+ * Catégories système (PROCCATEGORIES.SYSCODE), gérées par l'API : la
+ * catégorie « Applications UNIS » et, dessous, une catégorie par application.
+ */
+export const SYSCODES = { APPROOT: "APPROOT", APP: "APP" };
+
+/**
+ * Catégories à afficher parmi `rows` (services.getCategories). Seules celles
+ * des applications UNIS, créées d'office, sont filtrées :
+ *   - lecteur : retirées s'il n'a aucune procédure à y lire (sous-catégories
+ *     comprises) — il ne voit donc pas les applications auxquelles il n'a
+ *     pas accès ;
+ *   - rédacteur : retirées si l'application n'est plus active et que sa
+ *     catégorie n'a jamais servi.
+ */
+export function visibleCategories(rows, ISEDITOR) {
+  if (ISEDITOR) {
+    return rows.filter((r) => r.SYSCODE !== SYSCODES.APP || r.APPACTIVE || !r.CANDELETE || r.LINKEDCOUNT > 0);
+  }
+  const byId = new Map(rows.map((r) => [r.CATID, r]));
+  const underApps = new Set();
+  const readable = new Set();
+  for (const row of rows) {
+    // Chemin jusqu'à la racine (borné : 3 niveaux).
+    const path = [];
+    for (let r = row; r && path.length < MAX_CATEGORY_DEPTH; r = byId.get(r.PARENTID)) path.push(r);
+    if (path.some((r) => r.SYSCODE)) underApps.add(row.CATID);
+    if (row.PROCCOUNT > 0 || row.LINKEDCOUNT > 0) path.forEach((r) => readable.add(r.CATID));
+  }
+  return rows.filter((r) => !underApps.has(r.CATID) || readable.has(r.CATID));
+}
+
+/**
+ * Modification refusée d'une catégorie système (null : acceptée) : son nom
+ * et son rangement suivent l'application. Le reste est libre.
+ */
+export function systemCategoryError(category, data) {
+  if (!category.SYSCODE) return null;
+  const renamed = data.NAME !== undefined && data.NAME !== category.NAME;
+  const moved = data.PARENTID !== undefined && (data.PARENTID ?? null) !== (category.PARENTID ?? null);
+  return renamed || moved
+    ? `« ${category.NAME} » est une catégorie créée automatiquement : elle ne peut être ni renommée ni déplacée.`
+    : null;
+}
 
 /**
  * Contrôle le rangement de la catégorie CATID (null : nouvelle catégorie)
@@ -251,6 +313,9 @@ export function checkCategoryPlacement(links, CATID, PARENTID) {
   if (!PARENTID) return null;
   const parentOf = new Map(links.map((l) => [l.CATID, l.PARENTID ?? null]));
   if (!parentOf.has(PARENTID)) return "NOT_FOUND";
+  if (links.find((l) => l.CATID === PARENTID).SYSCODE === SYSCODES.APPROOT) {
+    return "« Applications UNIS » ne contient que les applications : rangez la catégorie dans l'une d'elles.";
+  }
 
   // Niveau du parent (1 = catégorie racine), en détectant un cycle.
   let level = 0;
@@ -300,7 +365,14 @@ export function formatCategory(row) {
     SORTORD: row.SORTORD ?? 0,
     ACTIVE: !!row.ACTIVE,
     PROCCOUNT: row.PROCCOUNT ?? 0,
-    CANDELETE: !!row.CANDELETE,
+    /** Catégorie système : fiches affiliées à l'application mais rangées ailleurs. */
+    LINKEDCOUNT: row.LINKEDCOUNT ?? 0,
+    /** Catégorie système (SYSCODES) : ni supprimable, ni renommable, ni déplaçable. */
+    SYSCODE: row.SYSCODE ?? null,
+    APPID: row.APPID ?? null,
+    /** Logo de l'application (users-manager) : icône Font Awesome ou URL d'image. */
+    APPLOGO: row.APPLOGO?.trim() || null,
+    CANDELETE: !!row.CANDELETE && !row.SYSCODE,
   };
 }
 

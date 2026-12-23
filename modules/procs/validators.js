@@ -112,11 +112,15 @@ const contentText = z
 export const procedureCreateSchema = z.object({
   TITLE: text(255),
   SUMMARY: nullableText(2000),
-  /** Catégorie obligatoire (n'importe quel niveau de l'arborescence). */
-  CATID: z.coerce
-    .number({ message: "La catégorie est obligatoire." })
-    .int()
-    .positive("La catégorie est obligatoire."),
+  /**
+   * Catégorie (n'importe quel niveau de l'arborescence) : facultative si la
+   * fiche est affiliée à une application (cf. utils.assertClassified).
+   */
+  CATID: nullableId,
+  /** Application UNIS affiliée (facultative). */
+  APPID: nullableId,
+  /** Fiche réservée aux utilisateurs de l'application (défaut : oui, s'il y en a une). */
+  APPRESTRICT: bool,
   OWNER: nullableText(150),
   REVIEWDAT: nullableDate,
   KEYWORDS: keywords.optional(),
@@ -131,8 +135,11 @@ export const procedureCreateSchema = z.object({
 export const procedureUpdateSchema = z.object({
   TITLE: text(255).optional(),
   SUMMARY: nullableText(2000),
-  /** Catégorie : modifiable mais jamais retirée (obligatoire). */
-  CATID: id.optional(),
+  /** Catégorie : vide → aucune, seulement avec une application affiliée. */
+  CATID: nullableId,
+  /** Application UNIS affiliée : vide → aucune. */
+  APPID: nullableId,
+  APPRESTRICT: bool,
   OWNER: nullableText(150),
   REVIEWDAT: nullableDate,
   KEYWORDS: keywords.optional(),
