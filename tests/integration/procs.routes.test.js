@@ -494,6 +494,119 @@ describe("Intégration :: /api/procs", () => {
     });
   });
 
+  describe("brouillons de version", () => {
+    let USRID;
+    const draft = (extra = {}) => ({
+      VERID: 12, PRCID: 7, VERNUM: 4, STATE: "DRAFT", CREUSR: 9999, FILEUSR: 9999,
+      FILECODE: "CODE12", ORIGINALNAME: "v4.pdf", EXTENSION: "pdf", ...extra,
+    });
+    const put = (action, who = "admin", body = {}) =>
+      request(app).put(`/api/procs/versions/12/${action}`).set(auth(who)).send(body);
+    const deposit = () =>
+      request(app)
+        .post("/api/procs/procedures/7/versions")
+        .set(auth("admin"))
+        .field("COMMENT", "Dosages")
+        .field("DRAFT", "true")
+        .field("PUBLISH", "true")
+        .attach("file", Buffer.from("%PDF-1.4"), "v4.pdf");
+
+    beforeEach(() => {
+      USRID = users.admin.raw.USRID;
+      services.getProcedureRow.mockResolvedValue({ PRCID: 7, DLTD: false, CURVERID: 11, STATUS: "PUBLISHED" });
+      services.getProcedure.mockResolvedValue(PROC_ROW);
+      services.getVersions.mockResolvedValue([{ VERID: 11, VERNUM: 3, STATE: "VALID" }, draft()]);
+      services.getVersion.mockResolvedValue(draft());
+      services.getDraftVersion.mockResolvedValue(null);
+      services.createVersion.mockResolvedValue({ VERID: 12, VERNUM: 4 });
+      services.validateVersion.mockResolvedValue(true);
+      services.rejectVersion.mockResolvedValue(true);
+    });
+
+    it("dépôt : la version en vigueur ne change pas", async () => {
+      expect((await deposit()).status).toBe(201);
+      expect(services.createVersion.mock.calls[0][4]).toBe("DRAFT");
+      expect(services.setCurrentVersion).not.toHaveBeenCalled();
+      expect(services.setStatus).not.toHaveBeenCalled();
+      expect(services.addHistory.mock.calls.map((c) => c[0].ACTION)).toEqual(["DRAFT_VERSION"]);
+    });
+
+    it("un seul brouillon à la fois (409)", async () => {
+      services.getDraftVersion.mockResolvedValue({ VERID: 12, VERNUM: 4 });
+      expect((await deposit()).status).toBe(409);
+      expect(services.createVersion).not.toHaveBeenCalled();
+    });
+
+    it("validé par un autre rédacteur : mis en vigueur et tracé", async () => {
+      expect((await put("validate")).status).toBe(200);
+      expect(services.validateVersion).toHaveBeenCalledWith(7, 12, "CODE12", USRID);
+      expect(services.addHistory.mock.calls[0][0]).toMatchObject({ ACTION: "VALIDATE_VERSION", VERID: 12 });
+    });
+
+    it("jamais validé par celui qui a déposé le fichier actuel", async () => {
+      services.getVersion.mockResolvedValue(draft({ FILEUSR: USRID }));
+      expect((await put("validate")).status).toBe(403);
+      services.getVersion.mockResolvedValue(draft({ FILEUSR: null, CREUSR: USRID }));
+      expect((await put("validate")).status).toBe(403);
+      expect(services.validateVersion).not.toHaveBeenCalled();
+      // Fichier remplacé depuis par un autre : l'auteur d'origine peut valider.
+      services.getVersion.mockResolvedValue(draft({ CREUSR: USRID }));
+      expect((await put("validate")).status).toBe(200);
+    });
+
+    it("déjà traité ou fichier remplacé entre-temps → 409, rien n'est tracé", async () => {
+      services.validateVersion.mockResolvedValue(false);
+      expect((await put("validate")).status).toBe(409);
+      services.getVersion.mockResolvedValue(draft({ STATE: "VALID" }));
+      expect((await put("validate")).status).toBe(409);
+      expect((await put("reject", "admin", { COMMENT: "Non" })).status).toBe(409);
+      expect(services.addHistory).not.toHaveBeenCalled();
+    });
+
+    it("refus : motif obligatoire", async () => {
+      expect((await put("reject")).status).toBe(400);
+      expect((await put("reject", "admin", { COMMENT: "Dosage faux" })).status).toBe(200);
+      expect(services.addHistory.mock.calls[0][0]).toMatchObject({
+        ACTION: "REJECT_VERSION",
+        DETAILS: { VERNUM: 4, COMMENT: "Dosage faux" },
+      });
+    });
+
+    it("aucun contournement : ni rétablissement, ni texte appliqué à la recherche, ni refusée modifiée", async () => {
+      expect((await put("restore")).status).toBe(409);
+      expect((await put("reindex", "admin", { APPLY: true })).status).toBe(409);
+      expect(services.setCurrentVersion).not.toHaveBeenCalled();
+      services.getVersion.mockResolvedValue(draft({ STATE: "REJECTED" }));
+      const res = await request(app)
+        .put("/api/procs/versions/12/file")
+        .set(auth("admin"))
+        .field("COMMENT", "x")
+        .attach("file", Buffer.from("%PDF-1.4"), "a.pdf");
+      expect(res.status).toBe(409);
+      expect(services.replaceVersionFile).not.toHaveBeenCalled();
+    });
+
+    it("lecteur : ni action, ni version listée, ni fichier", async () => {
+      expect((await put("validate", "reader")).status).toBe(460);
+      expect((await put("reject", "reader", { COMMENT: "x" })).status).toBe(460);
+      const get = (who) => request(app).get("/api/procs/procedures/7").set(auth(who));
+      expect((await get("reader")).body.data.VERSIONS.map((ver) => ver.VERNUM)).toEqual([3]);
+      clearCache();
+      expect((await get("admin")).body.data.VERSIONS[1]).toMatchObject({ STATE: "DRAFT", CANVALIDATE: true });
+      expect((await request(app).get("/api/procs/versions/12/file").set(auth("reader"))).status).toBe(404);
+      expect(services.getAttachment).not.toHaveBeenCalled();
+    });
+
+    it("filtres « à valider » et « non indexées » réservés aux rédacteurs", async () => {
+      services.listProcedures.mockResolvedValue([]);
+      const list = (who) =>
+        request(app).get("/api/procs/procedures").query({ TOVALIDATE: "true", NOTINDEXED: "true" }).set(auth(who));
+      await list("reader");
+      await list("admin");
+      expect(services.listProcedures.mock.calls.map((c) => c[1])).toEqual([{}, { TOVALIDATE: true, NOTINDEXED: true }]);
+    });
+  });
+
   describe("PUT /versions/:verid/restore : texte indexé", () => {
     const restore = async (extraction) => {
       services.getVersion.mockResolvedValue({

@@ -139,7 +139,13 @@ export function formatProcedure(row) {
           COMMENT: row.VERCOMMENT ?? null,
         }
       : null,
+    /** Rédacteurs : numéro de la version en brouillon, à valider. */
+    DRAFTVERNUM: row.DRAFTVERNUM ?? null,
+    /** Mise à disposition du document en vigueur (dépôt, validation ou publication). */
+    AVAILDAT: row.AVAILDAT ?? null,
     ACKED: !!row.ACKED,
+    /** Dernière version dont l'utilisateur a confirmé la lecture. */
+    MYACKVERNUM: row.MYACKVERNUM ?? null,
     MYLASTVIEW: row.MYLASTVIEW ?? null,
     // Recherche
     SCORE: row.SCORE ?? 0,
@@ -150,7 +156,22 @@ export function formatProcedure(row) {
   };
 }
 
-export function formatVersion(row) {
+/** États d'une version : brouillon à valider, validée, refusée. */
+export const VERSION_STATES = { DRAFT: "DRAFT", VALID: "VALID", REJECTED: "REJECTED" };
+
+export const versionState = (row) => row.STATE ?? VERSION_STATES.VALID;
+
+/** Version consultable par les lecteurs, partageable et rétablissable ? */
+export const isValidVersion = (row) => versionState(row) === VERSION_STATES.VALID;
+
+/**
+ * Un brouillon est validé par un autre rédacteur que celui qui a déposé son
+ * fichier actuel (dépôt initial ou dernier remplacement).
+ */
+export const canValidateVersion = (ctx, row) =>
+  ctx.ISEDITOR && versionState(row) === VERSION_STATES.DRAFT && (row.FILEUSR ?? row.CREUSR) !== ctx.USRID;
+
+export function formatVersion(row, ctx = null) {
   return {
     VERID: row.VERID,
     PRCID: row.PRCID,
@@ -169,6 +190,11 @@ export function formatVersion(row) {
     CREUSRNAM: row.CREUSRNAM ?? `Utilisateur #${row.CREUSR}`,
     CREDAT: row.CREDAT,
     ISCURRENT: !!row.ISCURRENT,
+    STATE: versionState(row),
+    /** Validation (ou refus) d'une version passée par un brouillon. */
+    VALUSRNAM: row.VALUSR ? (row.VALUSRNAM ?? `Utilisateur #${row.VALUSR}`) : null,
+    VALDAT: row.VALDAT ?? null,
+    CANVALIDATE: !!ctx && canValidateVersion(ctx, row),
     ACKCOUNT: row.ACKCOUNT ?? 0,
   };
 }

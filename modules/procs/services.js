@@ -127,7 +127,20 @@ const SELECT_PROCEDURE_COLUMNS = `
   v.TEXTSTATUS, v.PAGES, v.CREDAT AS VERDAT, v.COMMENT AS VERCOMMENT,
   CASE WHEN v.PREVIEWCODE IS NOT NULL THEN 1 ELSE 0 END AS HASPREVIEW,
   (SELECT STRING_AGG(k.KEYWORD, '|') FROM dbo.PROCKEYWORDS AS k WHERE k.PRCID = p.PRCID) AS KEYWORDS,
-  (SELECT COUNT(*) FROM dbo.PROCVERSIONS AS vv WHERE vv.PRCID = p.PRCID) AS VERSIONCOUNT,
+  -- Lecteurs : versions validées seulement (ni brouillon, ni version refusée).
+  (SELECT COUNT(*) FROM dbo.PROCVERSIONS AS vv
+     WHERE vv.PRCID = p.PRCID AND (@ISEDITOR = 1 OR vv.STATE = 'VALID')) AS VERSIONCOUNT,
+  -- Rédacteurs : version déposée en brouillon, à valider.
+  CASE WHEN @ISEDITOR = 1 THEN (
+    SELECT TOP 1 dv.VERNUM FROM dbo.PROCVERSIONS AS dv WHERE dv.PRCID = p.PRCID AND dv.STATE = 'DRAFT'
+  ) END AS DRAFTVERNUM,
+  -- Mise à disposition du document en vigueur : dépôt ou validation de la
+  -- version, ou publication de la fiche si elle est plus récente.
+  (SELECT MAX(d.DAT) FROM (VALUES (p.PUBDAT), (ISNULL(v.VALDAT, v.CREDAT))) AS d(DAT)) AS AVAILDAT,
+  -- Dernière version dont l'utilisateur a confirmé la lecture.
+  (SELECT MAX(av.VERNUM) FROM dbo.PROCACKS AS ma
+     INNER JOIN dbo.PROCVERSIONS AS av ON av.VERID = ma.VERID
+     WHERE ma.PRCID = p.PRCID AND ma.USRID = @USRID) AS MYACKVERNUM,
   CASE WHEN EXISTS (
     SELECT 1 FROM dbo.PROCACKS AS a WHERE a.VERID = p.CURVERID AND a.USRID = @USRID
   ) THEN 1 ELSE 0 END AS ACKED,
@@ -145,6 +158,9 @@ LEFT JOIN USERSMANAGER.dbo.APPLICATIONS AS ap ON ap.APPID = p.APPID
 LEFT JOIN USERSMANAGER.dbo.USERS AS uc ON uc.USRID = p.CREUSR
 LEFT JOIN USERSMANAGER.dbo.USERS AS uu ON uu.USRID = p.UPDUSR
 `;
+
+/** Document (alias v) sans texte cherchable : même règle pour la liste et le compteur. */
+const NOT_INDEXED = `v.TEXTSTATUS IN ('EMPTY', 'ERROR', 'UNSUPPORTED')`;
 
 /** Clause de visibilité commune (cf. en-tête). */
 const VISIBILITY = `
@@ -166,7 +182,7 @@ function ctxInputs({ USRID, ISEDITOR }, DLTD = false) {
 /**
  * Liste / recherche des procédures.
  * @param {{USRID:number, ISEDITOR:boolean}} ctx
- * @param {{SEARCH?:string, CATID?:number, STATUS?:string, OVERDUE?:boolean, DLTD?:boolean}} filters
+ * @param {{SEARCH?:string, CATID?:number, STATUS?:string, OVERDUE?:boolean, NOTINDEXED?:boolean, TOVALIDATE?:boolean, DLTD?:boolean}} filters
  */
 export async function listProcedures(ctx, filters = {}) {
   const terms = parseSearchTerms(filters.SEARCH);
@@ -234,6 +250,10 @@ export async function listProcedures(ctx, filters = {}) {
          ))
     AND (@STATUS IS NULL OR p.STATUS = @STATUS)
     AND (@OVERDUE = 0 OR (p.REVIEWDAT IS NOT NULL AND p.REVIEWDAT < CAST(GETDATE() AS DATE)))
+    AND (@NOTINDEXED = 0 OR ${NOT_INDEXED})
+    AND (@TOVALIDATE = 0 OR EXISTS (
+      SELECT 1 FROM dbo.PROCVERSIONS AS dv WHERE dv.PRCID = p.PRCID AND dv.STATE = 'DRAFT'
+    ))
     ${
       hasTerms
         ? `AND NOT EXISTS (
@@ -265,6 +285,8 @@ export async function listProcedures(ctx, filters = {}) {
       DIRECT: { type: sql.Bit, value: filters.DIRECT ? 1 : 0 },
       STATUS: { type: sql.VarChar(20), value: ctx.ISEDITOR ? (filters.STATUS ?? null) : null },
       OVERDUE: { type: sql.Bit, value: filters.OVERDUE ? 1 : 0 },
+      NOTINDEXED: { type: sql.Bit, value: filters.NOTINDEXED ? 1 : 0 },
+      TOVALIDATE: { type: sql.Bit, value: filters.TOVALIDATE ? 1 : 0 },
       TERMS: { type: sql.NVarChar(sql.MAX), value: JSON.stringify(terms) },
     },
   });
@@ -537,6 +559,8 @@ const SELECT_VERSION_COLUMNS = `
   v.VERID, v.PRCID, v.VERNUM, v.COMMENT, v.FILECODE, v.PREVIEWCODE,
   v.ORIGINALNAME, v.EXTENSION, v.MIMETYPE, v.SIZEBYTES, v.CHECKSUM,
   v.TEXTSTATUS, v.PAGES, v.CREUSR, v.CREDAT,
+  v.STATE, v.FILEUSR, v.VALUSR, v.VALDAT,
+  (SELECT ${USER_NAME("vu")} FROM USERSMANAGER.dbo.USERS AS vu WHERE vu.USRID = v.VALUSR) AS VALUSRNAM,
   ${USER_NAME("u")} AS CREUSRNAM,
   CASE WHEN p.CURVERID = v.VERID THEN 1 ELSE 0 END AS ISCURRENT,
   (SELECT COUNT(*) FROM dbo.PROCACKS AS a WHERE a.VERID = v.VERID) AS ACKCOUNT
@@ -582,8 +606,12 @@ export async function getVersionText(VERID) {
   return result.recordset[0] ?? null;
 }
 
-/** Nouvelle version (numéro suivant), fichier rattaché ensuite. */
-export async function createVersion(PRCID, file, COMMENT, USRID) {
+/**
+ * Nouvelle version (numéro suivant), fichier rattaché ensuite. `STATE` DRAFT :
+ * brouillon, sans effet pour les lecteurs jusqu'à sa validation. Un seul
+ * brouillon par fiche (index UX_PROCVERSIONS_DRAFT).
+ */
+export async function createVersion(PRCID, file, COMMENT, USRID, STATE = "VALID") {
   const result = await runQuery({
     moduleUrl: import.meta.url,
     query: `
@@ -595,8 +623,8 @@ export async function createVersion(PRCID, file, COMMENT, USRID) {
       WHERE PRCID = @PRCID
     );
 
-    INSERT INTO dbo.PROCVERSIONS (PRCID, VERNUM, COMMENT, ORIGINALNAME, EXTENSION, MIMETYPE, SIZEBYTES, TEXTSTATUS, CREUSR, CREDAT)
-    VALUES (@PRCID, @VERNUM, @COMMENT, @ORIGINALNAME, @EXTENSION, @MIMETYPE, @SIZEBYTES, 'PENDING', @USRID, SYSDATETIME());
+    INSERT INTO dbo.PROCVERSIONS (PRCID, VERNUM, COMMENT, ORIGINALNAME, EXTENSION, MIMETYPE, SIZEBYTES, TEXTSTATUS, STATE, FILEUSR, CREUSR, CREDAT)
+    VALUES (@PRCID, @VERNUM, @COMMENT, @ORIGINALNAME, @EXTENSION, @MIMETYPE, @SIZEBYTES, 'PENDING', @STATE, @USRID, @USRID, SYSDATETIME());
 
     SELECT SCOPE_IDENTITY() AS VERID, @VERNUM AS VERNUM;
 
@@ -605,11 +633,79 @@ export async function createVersion(PRCID, file, COMMENT, USRID) {
     inputs: {
       PRCID: { type: sql.Int, value: PRCID },
       COMMENT: { type: sql.NVarChar(1000), value: COMMENT ?? null },
+      STATE: { type: sql.VarChar(10), value: STATE },
       ...fileInputs(file),
       USRID: { type: sql.Int, value: USRID },
     },
   });
   return { VERID: Number(result.recordset[0].VERID), VERNUM: result.recordset[0].VERNUM };
+}
+
+/** Version déposée en brouillon sur une fiche, à valider ou refuser (null sinon). */
+export async function getDraftVersion(PRCID) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `SELECT VERID, VERNUM FROM dbo.PROCVERSIONS WHERE PRCID = @PRCID AND STATE = 'DRAFT'`,
+    inputs: { PRCID: { type: sql.Int, value: PRCID } },
+  });
+  return result.recordset[0] ?? null;
+}
+
+/**
+ * Valide un brouillon et le met en vigueur. Conditions revérifiées dans la
+ * requête : toujours en brouillon, même fichier (`FILECODE`) que celui
+ * contrôlé, et déposé par quelqu'un d'autre que `USRID`. Renvoie false si
+ * l'une d'elles n'est plus remplie (rien n'est modifié).
+ */
+export async function validateVersion(PRCID, VERID, FILECODE, USRID) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+
+    UPDATE dbo.PROCVERSIONS
+    SET STATE = 'VALID', VALUSR = @USRID, VALDAT = SYSDATETIME()
+    WHERE VERID = @VERID AND PRCID = @PRCID AND STATE = 'DRAFT'
+      AND FILECODE = @FILECODE AND ISNULL(FILEUSR, CREUSR) <> @USRID;
+
+    DECLARE @DONE INT = @@ROWCOUNT;
+
+    IF @DONE = 1
+      UPDATE dbo.PROCEDURES SET CURVERID = @VERID, UPDUSR = @USRID, UPDDAT = SYSDATETIME()
+      WHERE PRCID = @PRCID;
+
+    COMMIT TRANSACTION;
+
+    SELECT @DONE AS DONE;
+    `,
+    inputs: {
+      PRCID: { type: sql.Int, value: PRCID },
+      VERID: { type: sql.Int, value: VERID },
+      FILECODE: { type: sql.VarChar(50), value: FILECODE },
+      USRID: { type: sql.Int, value: USRID },
+    },
+  });
+  return result.recordset[0]?.DONE === 1;
+}
+
+/** Refuse un brouillon : conservé pour la traçabilité, jamais visible des lecteurs. */
+export async function rejectVersion(VERID, USRID) {
+  const result = await runQuery({
+    moduleUrl: import.meta.url,
+    query: `
+    UPDATE dbo.PROCVERSIONS
+    SET STATE = 'REJECTED', VALUSR = @USRID, VALDAT = SYSDATETIME()
+    WHERE VERID = @VERID AND STATE = 'DRAFT';
+
+    SELECT @@ROWCOUNT AS DONE;
+    `,
+    inputs: {
+      VERID: { type: sql.Int, value: VERID },
+      USRID: { type: sql.Int, value: USRID },
+    },
+  });
+  return result.recordset[0]?.DONE === 1;
 }
 
 /** Supprime une version sans fichier (échec d'enregistrement). */
@@ -652,7 +748,8 @@ export async function replaceVersionFile(PRCID, VERID, file, { FILECODE, CHECKSU
     UPDATE dbo.PROCVERSIONS
     SET FILECODE = @FILECODE, CHECKSUM = @CHECKSUM, ORIGINALNAME = @ORIGINALNAME,
         EXTENSION = @EXTENSION, MIMETYPE = @MIMETYPE, SIZEBYTES = @SIZEBYTES,
-        PREVIEWCODE = NULL, CONTENTTEXT = NULL, PAGES = NULL, TEXTSTATUS = 'PENDING'
+        PREVIEWCODE = NULL, CONTENTTEXT = NULL, PAGES = NULL, TEXTSTATUS = 'PENDING',
+        FILEUSR = @USRID
     WHERE VERID = @VERID;
 
     UPDATE dbo.PROCEDURES SET UPDUSR = @USRID, UPDDAT = SYSDATETIME()
@@ -1183,7 +1280,10 @@ export async function getStats() {
          AND REVIEWDAT IS NOT NULL AND REVIEWDAT < CAST(GETDATE() AS DATE)) AS OVERDUE,
       (SELECT COUNT(*) FROM dbo.PROCVERSIONS AS v
          INNER JOIN dbo.PROCEDURES AS p ON p.CURVERID = v.VERID AND p.DLTD = 0
-         WHERE v.TEXTSTATUS IN ('EMPTY', 'ERROR', 'UNSUPPORTED')) AS NOTINDEXED,
+         WHERE ${NOT_INDEXED}) AS NOTINDEXED,
+      (SELECT COUNT(*) FROM dbo.PROCVERSIONS AS dv
+         INNER JOIN dbo.PROCEDURES AS p ON p.PRCID = dv.PRCID AND p.DLTD = 0
+         WHERE dv.STATE = 'DRAFT') AS TOVALIDATE,
       (SELECT COUNT(*) FROM dbo.PROCCONSULTS
          WHERE CREDAT > DATEADD(DAY, -30, SYSDATETIME())) AS CONSULTS30D
     `,

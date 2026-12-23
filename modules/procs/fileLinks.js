@@ -35,10 +35,10 @@ export function defaultTtl() {
   return Math.round((Number.isFinite(days) && days > 0 ? days : 7) * DAY);
 }
 
-/** Version visée : `VERNUM`, ou la version en vigueur. */
+/** Version visée : `VERNUM` (validée : jamais un brouillon), ou la version en vigueur. */
 async function findVersion(proc, VERNUM) {
   if (!VERNUM) return proc.CURVERID ? services.getVersion(proc.CURVERID) : null;
-  return (await services.getVersions(proc.PRCID)).find((ver) => ver.VERNUM === VERNUM) ?? null;
+  return (await services.getVersions(proc.PRCID)).find((ver) => ver.VERNUM === VERNUM && utils.isValidVersion(ver)) ?? null;
 }
 
 const fileCode = (version, KIND) => (KIND === "preview" ? version.PREVIEWCODE : version.FILECODE);

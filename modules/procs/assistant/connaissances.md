@@ -20,6 +20,7 @@ Chaque procédure a une **fiche** : référence (ex. `PROC-QUA-001`), titre, ré
 - **Confirmer sa lecture** : bouton « J'ai lu et compris » sur la fiche. La confirmation vaut pour la version en vigueur : une nouvelle version est à confirmer de nouveau.
 - **Partager** : bouton de copie du lien, ou onglet « Liens » de la fiche.
 - **Voir les anciennes versions** : onglet « Versions » de la fiche.
+- **Accueil** : un lecteur y trouve « À lire » (lecture non confirmée), « Nouveautés » (30 derniers jours) et « Consultées récemment ».
 - **Changer le thème** : « Paramètres », onglet « Affichage ».
 
 ## Procédures liées à une application UNIS
@@ -29,7 +30,9 @@ La catégorie « Applications UNIS » contient d'office une sous-catégorie par 
 ## Réservé aux rédacteurs
 - **Créer** : bouton « Nouvelle procédure » de la page « Rechercher ». La référence est attribuée automatiquement. La catégorie est obligatoire, sauf si une application UNIS est choisie : elle devient alors facultative.
 - **Modifier la fiche** : bouton « Modifier » de la fiche.
-- **Changer le document** : bouton « Nouvelle version » de la fiche ; le motif est obligatoire.
+- **Changer le document** : bouton « Nouvelle version » de la fiche ; le motif est obligatoire. Sur une procédure publiée, la version est par défaut un brouillon invisible des lecteurs ; décocher la case la met en vigueur tout de suite.
+- **Valider ou refuser un brouillon de version** : sur la fiche. Celui qui a déposé le fichier ne peut pas le valider lui-même : il faut un autre rédacteur. Filtre « À valider » de la page « Rechercher ».
+- **Documents sans texte cherchable** : filtre « Non indexées » de la page « Rechercher ».
 - **Dépublier, archiver, supprimer** : menu « … » de la fiche.
 - **Historique et lecteurs d'une procédure** : onglets « Historique » et « Lecteurs » de la fiche.
 - **Toutes les actions** : page « Traçabilité ».

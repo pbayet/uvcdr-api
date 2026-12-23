@@ -436,6 +436,18 @@ export const ROUTES_TO_SAVE_IN_BASE = [
   },
   {
     method: "PUT",
+    route: "/api/procs/versions/:verid/validate",
+    appcode: "PROCS",
+    comment: "Validation d'un brouillon de version de procédure",
+  },
+  {
+    method: "PUT",
+    route: "/api/procs/versions/:verid/reject",
+    appcode: "PROCS",
+    comment: "Refus d'un brouillon de version de procédure",
+  },
+  {
+    method: "PUT",
     route: "/api/procs/versions/:verid/restore",
     appcode: "PROCS",
     comment: "Retour à une version antérieure d'une procédure",

@@ -115,10 +115,17 @@ async function applicationName(APPID) {
 
 async function buildProcedure(ctx, PRCID, opts) {
   const proc = utils.formatProcedure(await loadProcedure(ctx, PRCID, opts));
-  const versions = (await services.getVersions(PRCID)).map(utils.formatVersion);
-  // Lecteurs : liste des versions consultables, sans le suivi des lectures.
-  if (!ctx.ISEDITOR) return { ...proc, VERSIONS: versions.map((ver) => ({ ...ver, ACKCOUNT: 0 })) };
-  return { ...proc, VERSIONS: versions };
+  const rows = await services.getVersions(PRCID);
+  // Lecteurs : versions validées, sans le suivi des lectures ni des validations.
+  if (!ctx.ISEDITOR) {
+    return {
+      ...proc,
+      VERSIONS: rows
+        .filter(utils.isValidVersion)
+        .map((row) => ({ ...utils.formatVersion(row), ACKCOUNT: 0, VALUSRNAM: null, VALDAT: null })),
+    };
+  }
+  return { ...proc, VERSIONS: rows.map((row) => utils.formatVersion(row, ctx)) };
 }
 
 /* ─────────────────────────────────────────────
@@ -304,6 +311,8 @@ export async function getProcedures(req) {
   if (!ctx.ISEDITOR) {
     delete filters.STATUS;
     delete filters.OVERDUE;
+    delete filters.NOTINDEXED;
+    delete filters.TOVALIDATE;
     delete filters.DLTD;
   }
   const rows = await services.listProcedures(ctx, filters);
@@ -516,13 +525,32 @@ export async function addVersion(req) {
   try {
     utils.assertEditor(ctx);
     const { prcid } = await params(req, v.prcidParamSchema);
-    const { COMMENT, PUBLISH } = await params(req, v.versionCreateSchema);
+    const { COMMENT, PUBLISH, DRAFT } = await params(req, v.versionCreateSchema);
     const file = describeUpload(req.file);
 
     const before = await services.getProcedureRow(prcid);
     if (!before || before.DLTD) throw new Error("DATA_NOT_FOUND");
 
-    const { VERID, VERNUM } = await services.createVersion(prcid, file, COMMENT, ctx.USRID);
+    // Un brouillon à la fois : le valider plus tard remplacerait sinon une
+    // version déposée entre-temps.
+    const pending = await services.getDraftVersion(prcid);
+    if (pending) {
+      throw utils.httpError(
+        409,
+        `La version ${pending.VERNUM} est en attente de validation : validez-la, refusez-la ou remplacez son fichier avant d'en déposer une autre.`,
+      );
+    }
+    if (DRAFT && !before.CURVERID) {
+      throw utils.httpError(409, "La première version d'une procédure ne peut pas être un brouillon de version.");
+    }
+
+    const { VERID, VERNUM } = await services.createVersion(
+      prcid,
+      file,
+      COMMENT,
+      ctx.USRID,
+      DRAFT ? utils.VERSION_STATES.DRAFT : utils.VERSION_STATES.VALID,
+    );
 
     let stored;
     try {
@@ -532,11 +560,11 @@ export async function addVersion(req) {
       throw err;
     }
 
-    await services.setCurrentVersion(prcid, VERID, ctx.USRID);
+    if (!DRAFT) await services.setCurrentVersion(prcid, VERID, ctx.USRID);
     await trace(ctx, {
       PRCID: prcid,
       VERID,
-      ACTION: "NEW_VERSION",
+      ACTION: DRAFT ? "DRAFT_VERSION" : "NEW_VERSION",
       DETAILS: {
         VERNUM,
         PREVIOUSVERID: before.CURVERID ?? null,
@@ -546,7 +574,7 @@ export async function addVersion(req) {
       },
     });
 
-    if (PUBLISH && before.STATUS !== "PUBLISHED") {
+    if (PUBLISH && !DRAFT && before.STATUS !== "PUBLISHED") {
       await services.setStatus(prcid, "PUBLISHED", ctx.USRID);
       await trace(ctx, {
         PRCID: prcid,
@@ -573,6 +601,64 @@ export async function addVersion(req) {
   }
 }
 
+/** Brouillon à valider ou refuser, avec sa fiche (404 / 409 sinon). */
+async function loadDraft(verid) {
+  const version = await services.getVersion(verid);
+  if (!version?.FILECODE) throw new Error("DATA_NOT_FOUND");
+  const proc = await services.getProcedureRow(version.PRCID);
+  if (!proc || proc.DLTD) throw new Error("DATA_NOT_FOUND");
+  if (utils.versionState(version) !== utils.VERSION_STATES.DRAFT) throw draftChanged();
+  return { version, proc };
+}
+
+const draftChanged = () =>
+  utils.httpError(409, "Cette version n'est plus à valider, ou son fichier vient de changer : rechargez la fiche.");
+
+/**
+ * Valide un brouillon de version, qui devient la version en vigueur. Réservé
+ * à un autre rédacteur que celui qui a déposé le fichier.
+ */
+export async function validateVersion(req) {
+  const ctx = utils.getUserContext(req);
+  utils.assertEditor(ctx);
+  const { verid } = await params(req, v.veridParamSchema);
+  const { version, proc } = await loadDraft(verid);
+  if (!utils.canValidateVersion(ctx, version)) {
+    throw utils.httpError(403, "Vous avez déposé ce fichier : un autre rédacteur doit le valider.");
+  }
+
+  if (!(await services.validateVersion(version.PRCID, verid, version.FILECODE, ctx.USRID))) throw draftChanged();
+  await trace(ctx, {
+    PRCID: version.PRCID,
+    VERID: verid,
+    ACTION: "VALIDATE_VERSION",
+    DETAILS: { VERNUM: version.VERNUM, PREVIOUSVERID: proc.CURVERID, CHECKSUM: version.CHECKSUM ?? null },
+  });
+
+  emit("procs.procedure.updated", { PRCID: version.PRCID, VERID: verid });
+  return buildProcedure(ctx, version.PRCID);
+}
+
+/** Refuse un brouillon (motif obligatoire) ; son auteur peut ainsi l'abandonner. */
+export async function rejectVersion(req) {
+  const ctx = utils.getUserContext(req);
+  utils.assertEditor(ctx);
+  const { verid } = await params(req, v.veridParamSchema);
+  const { COMMENT } = await params(req, v.versionRejectSchema);
+  const { version } = await loadDraft(verid);
+
+  if (!(await services.rejectVersion(verid, ctx.USRID))) throw draftChanged();
+  await trace(ctx, {
+    PRCID: version.PRCID,
+    VERID: verid,
+    ACTION: "REJECT_VERSION",
+    DETAILS: { VERNUM: version.VERNUM, COMMENT },
+  });
+
+  emit("procs.procedure.updated", { PRCID: version.PRCID, VERID: verid });
+  return buildProcedure(ctx, version.PRCID);
+}
+
 /**
  * Remplace le fichier d'une version déjà déposée (correction a posteriori) :
  * pas de nouveau numéro, version en vigueur, statut et confirmations de
@@ -591,6 +677,9 @@ export async function replaceVersionFile(req) {
     const { PRCID, VERNUM } = version;
     const proc = await services.getProcedureRow(PRCID);
     if (!proc || proc.DLTD) throw new Error("DATA_NOT_FOUND");
+    if (utils.versionState(version) === utils.VERSION_STATES.REJECTED) {
+      throw utils.httpError(409, "Cette version a été refusée : déposez une nouvelle version.");
+    }
 
     const stored = await saveDocument(ctx, verid, req.file, file.ORIGINALNAME);
     await services.replaceVersionFile(
@@ -648,6 +737,9 @@ export async function restoreVersion(req) {
   const before = await services.getProcedureRow(version.PRCID);
   if (!before || before.DLTD) throw new Error("DATA_NOT_FOUND");
   if (before.CURVERID === verid) return buildProcedure(ctx, version.PRCID);
+  if (!utils.isValidVersion(version)) {
+    throw utils.httpError(409, "Cette version n'a pas été validée : elle ne peut pas être rétablie.");
+  }
 
   await services.setCurrentVersion(version.PRCID, verid, ctx.USRID);
   await trace(ctx, {
@@ -690,6 +782,10 @@ export async function reindexVersion(req) {
 
   const version = await services.getVersion(verid);
   if (!version?.FILECODE) throw new Error("DATA_NOT_FOUND");
+  // Sinon les lecteurs trouveraient le texte d'un brouillon ou d'une version refusée.
+  if (APPLY && !utils.isValidVersion(version)) {
+    throw utils.httpError(409, "Cette version n'a pas été validée : la recherche ne peut pas porter sur son texte.");
+  }
   const att = await services.getAttachment(version.FILECODE);
   if (!att) throw new Error("DATA_NOT_FOUND");
 
@@ -741,7 +837,9 @@ export async function sendVersionFile(req, res) {
   if (!version) throw new Error("DATA_NOT_FOUND");
   // Visibilité contrôlée par loadProcedure (lecteurs : procédure publiée et
   // catégorie active) ; toutes les versions d'une procédure visible se consultent.
+  // Brouillons et versions refusées : rédacteurs seulement.
   await loadProcedure(ctx, version.PRCID, { includeDeleted: true });
+  if (!ctx.ISEDITOR && !utils.isValidVersion(version)) throw new Error("DATA_NOT_FOUND");
 
   await streamVersionFile(res, { version, KIND, DISPOSITION, USRID: ctx.USRID });
 }
@@ -766,7 +864,8 @@ async function streamVersionFile(res, { version, KIND, DISPOSITION, USRID }) {
   const mimetype = att.MIMETYPE || "application/octet-stream";
   const disposition = DISPOSITION ?? (mimetype === "application/pdf" ? "inline" : "attachment");
 
-  services
+  // Avant l'envoi : le client recharge « Consultées récemment » dès la réponse.
+  await services
     .addConsult({
       PRCID: version.PRCID,
       VERID: version.VERID,

@@ -91,6 +91,10 @@ export const procedureListQuerySchema = z.object({
   STATUS: z.enum(STATUSES).optional(),
   /** Révision dépassée (REVIEWDAT < aujourd'hui) — rédacteurs. */
   OVERDUE: bool,
+  /** Document en vigueur sans texte cherchable (scan, échec) — rédacteurs. */
+  NOTINDEXED: bool,
+  /** Version déposée en brouillon, à valider — rédacteurs. */
+  TOVALIDATE: bool,
   /** Fiches supprimées (corbeille) — rédacteurs. */
   DLTD: bool,
 });
@@ -161,6 +165,13 @@ export const versionCreateSchema = z.object({
   COMMENT: nullableText(1000),
   /** Publier la fiche avec cette nouvelle version. */
   PUBLISH: bool.default(false),
+  /** Brouillon : la version en vigueur ne change pas avant validation. */
+  DRAFT: bool.default(false),
+});
+
+/** Refus d'un brouillon : motif obligatoire (traçabilité). */
+export const versionRejectSchema = z.object({
+  COMMENT: text(1000),
 });
 
 /** Remplacement du fichier d'une version : motif obligatoire (traçabilité). */

@@ -14,6 +14,8 @@ versions et traçabilité.
    Puis `sql/PROCS.applications.sql` (affiliation aux applications UNIS et
    catégories système), aussi à jouer sur une base existante **avant** de
    déployer l'API. Script idempotent.
+   Puis `sql/PROCS.drafts.sql` (brouillons de version), dans les mêmes
+   conditions : **avant** de déployer l'API.
 2. Variables d'env (`config/env/*.env`) : `DB_APP_CODE_PROCS="PROCS"`,
    `DB_NAME_PROCS="PROCS"`. Optionnelles (`.env`) : `PROCS_EDITOR_PERMS`,
    `PROCS_MAX_FILE_MB`, `PROCS_PREVIEW`, `PROCS_SOFFICE_TIMEOUT_MS`,
@@ -34,6 +36,10 @@ versions et traçabilité.
    dans le navigateur et extraction du texte des `.doc` / `.rtf`. Sans
    LibreOffice, les `.docx` / `.odt` / `.pdf` restent indexés ; les Word
    sont alors proposés en téléchargement + affichage du texte extrait.
+5. (Recommandé) Tesseract OCR sur le serveur, avec la langue française :
+   lecture du texte des PDF scannés. Variables `TESSERACT_PATH` et
+   `PROCS_OCR*` : cf. `.env.example`. Après l'installation, relancer
+   l'extraction des documents déjà déposés (filtre « Non indexées » du front).
 
 Le jeton doit avoir été émis **pour l'application PROCS** : un ADMIN d'une
 autre application UNIS n'est pas rédacteur ici (460 sinon).
@@ -86,6 +92,27 @@ qui lui sont affiliées mais rangées ailleurs (`LINKEDCOUNT`, en plus de
 est la somme des `PROCCOUNT` plus `UNFILEDCOUNT`. Les lecteurs ne reçoivent que celles où ils ont une
 procédure à lire.
 
+## Brouillons de version
+
+`POST /procedures/:prcid/versions` avec `DRAFT=true` dépose une version sans
+la mettre en vigueur (`PROCVERSIONS.STATE = DRAFT`). Elle n'existe pas pour les
+lecteurs : ni liste, ni compteur, ni fichier, ni lien direct, ni recherche.
+
+- `PUT /versions/:verid/validate` : la version passe en vigueur (`VALID`).
+  Refusé (403) à celui qui a déposé le fichier actuel (`FILEUSR` : dépôt ou
+  dernier remplacement).
+- `PUT /versions/:verid/reject` (`COMMENT` obligatoire) : `REJECTED`, conservée
+  mais ni modifiable, ni rétablissable. L'auteur peut ainsi abandonner son
+  brouillon.
+- Un seul brouillon par fiche : tant qu'il existe, tout nouveau dépôt est
+  refusé (409). Son fichier peut être remplacé.
+- Le dépôt direct (sans `DRAFT`) reste possible : la validation n'est pas
+  imposée par l'API.
+
+`DRAFTVERNUM` (rédacteurs) sur une fiche = brouillon à valider ;
+`AVAILDAT` = mise à disposition du document en vigueur, `MYACKVERNUM` =
+dernière version confirmée par l'utilisateur (accueil du lecteur).
+
 ## Recherche
 
 `GET /procedures?SEARCH=…` : chaque terme (accents/casse ignorés,
@@ -96,8 +123,9 @@ mots-clés **ou le texte de la version courante**. Tri par pertinence ;
 
 Extraction (`extract.js`, en arrière-plan après l'envoi, évènement
 `procs.procedure.updated` à la fin) : PDF via `unpdf`, DOCX/ODT en lecture
-XML directe, DOC/RTF via LibreOffice. Un PDF scanné sans couche texte donne
-`TEXTSTATUS = EMPTY` (seules ses métadonnées sont cherchables).
+XML directe, DOC/RTF via LibreOffice. Un PDF scanné sans couche texte est lu
+par OCR (`ocr.js`, Tesseract) ; sans Tesseract, `TEXTSTATUS = EMPTY` (seules
+ses métadonnées sont cherchables).
 `PUT /versions/:verid/reindex` relance l'extraction. Avec `APPLY=true` sur une
 version qui n'est pas en vigueur, son texte est aussi copié dans la version en
 vigueur : la recherche porte dessus jusqu'au prochain remplacement du fichier en
@@ -132,7 +160,7 @@ n'en ont pas.
 | DELETE | `/categories/:catid` (inutilisée seulement : ni procédure, corbeille comprise, ni sous-catégorie ; sinon 409 — `CANDELETE` dans `GET /categories`) | rédacteurs |
 | GET | `/applications` (applications UNIS actives) | rédacteurs |
 | GET | `/owners` (`POSITIONS` : postes et leur service, `USERS` : utilisateurs actifs — choix du responsable) | rédacteurs |
-| GET | `/procedures` (`SEARCH`, `CATID`, + `STATUS`, `OVERDUE`, `DLTD` rédacteurs) | tous |
+| GET | `/procedures` (`SEARCH`, `CATID`, + `STATUS`, `OVERDUE`, `NOTINDEXED`, `TOVALIDATE`, `DLTD` rédacteurs) | tous |
 | POST | `/procedures` (multipart : champs + `file`) | rédacteurs |
 | GET | `/procedures/:prcid` | tous (publiées) |
 | PUT | `/procedures/:prcid` | rédacteurs |
@@ -141,10 +169,11 @@ n'en ont pas.
 | GET | `/procedures/:prcid/text` (`VERID` rédacteurs) | tous |
 | GET | `/procedures/:prcid/history`, `/procedures/:prcid/readers` | rédacteurs |
 | PUT | `/procedures/:prcid/acknowledge` | tous |
-| POST | `/procedures/:prcid/versions` (multipart `file`, `COMMENT`, `PUBLISH`) | rédacteurs |
+| POST | `/procedures/:prcid/versions` (multipart `file`, `COMMENT`, `PUBLISH`, `DRAFT`) | rédacteurs |
+| PUT | `/versions/:verid/validate` (autre rédacteur que le déposant), `/versions/:verid/reject` (`COMMENT` obligatoire) | rédacteurs |
 | PUT | `/versions/:verid/file` (multipart `file`, `COMMENT` obligatoire) : remplace le fichier d'une version sans en créer une nouvelle ; confirmations de lecture conservées, ancien fichier conservé (`PREVIOUSFILECODE` au journal) | rédacteurs |
 | PUT | `/versions/:verid/restore`, `/versions/:verid/reindex` | rédacteurs |
-| GET | `/versions/:verid/file` (`KIND=original|preview`, `DISPOSITION=inline|attachment`) | tous (toutes les versions d'une procédure visible) |
+| GET | `/versions/:verid/file` (`KIND=original|preview`, `DISPOSITION=inline|attachment`) | tous (versions validées d'une procédure visible ; brouillons et refusées : rédacteurs) |
 | GET | `/history`, `/stats` | rédacteurs |
 | POST | `/assistant/chat` (`Accept: text/event-stream` : réponse au fil de l'eau) | droit Unisson |
 | GET | `/assistant/access` | tous |

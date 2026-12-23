@@ -7,6 +7,7 @@ import JSZip from "jszip";
 import { extractText as extractPdfText, getDocumentProxy } from "unpdf";
 import { logger } from "../../config/logger.config.js";
 import { resolveSofficeCommand } from "../vinidoc/engine/pdf-converter.js";
+import { ocrPdf } from "./ocr.js";
 
 /* ═══════════════════════════════════════════════════════════════
    PROCS — Extraction du texte des documents (recherche plein texte)
@@ -26,8 +27,9 @@ import { resolveSofficeCommand } from "../vinidoc/engine/pdf-converter.js";
    directement dans le navigateur. Sans LibreOffice, l'application propose
    le téléchargement du fichier et l'affichage du texte extrait.
 
-   Un PDF scanné (images sans couche texte) donne un texte vide
-   (TEXTSTATUS = EMPTY) : seuls ses métadonnées (titre, résumé, mots-clés)
+   Un PDF scanné (images sans couche texte) est lu par reconnaissance de
+   caractères (ocr.js) si Tesseract est installé. Sinon son texte est vide
+   (TEXTSTATUS = EMPTY) : seules ses métadonnées (titre, résumé, mots-clés)
    sont alors cherchables.
 ═══════════════════════════════════════════════════════════════ */
 
@@ -240,7 +242,8 @@ export async function extractDocumentText(filePath, extension) {
         return { status: "UNSUPPORTED", text: null, pages: null };
     }
 
-    const text = normalizeText(result.text);
+    let text = normalizeText(result.text);
+    if (!text && ext === "pdf") text = normalizeText(await ocrPdf(filePath));
     return { status: text ? "OK" : "EMPTY", text: text || null, pages: result.pages };
   } catch (err) {
     const missingSoffice = err.code === "ENOENT";
