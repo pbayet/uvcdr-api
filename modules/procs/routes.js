@@ -3,7 +3,10 @@ import path from "path";
 import express from "express";
 import multer from "multer";
 import * as authMiddlewares from "../../core/middlewares/auth.middleware.js";
+import { scheduleDailyTask } from "../../core/utils/scheduler.utils.js";
+import { createSseReply, wantsEventStream } from "../../core/utils/sse.utils.js";
 import * as controllers from "./controllers.js";
+import * as assistantControllers from "./assistant/controllers.js";
 
 /* ─────────────────────────────────────────────
    PROCS — Routes (/api/procs) — Procédures UVCDR
@@ -14,6 +17,11 @@ import * as controllers from "./controllers.js";
 ───────────────────────────────────────────── */
 
 const router = express.Router();
+
+// Purge quotidienne de l'historique de l'assistant IA (cf.
+// core/config/aiHistory.config.js) : ne fait que libérer la place, les
+// lectures ignorent déjà les conversations expirées.
+scheduleDailyTask(assistantControllers.purgeAssistantHistory, 4, 5);
 
 /** Taille maximale d'un document de procédure (Mo). */
 const MAX_FILE_MB = Number(process.env.PROCS_MAX_FILE_MB) || 50;
@@ -115,5 +123,37 @@ router.get(
     }
   },
 );
+
+/* ── Assistant IA Unisson ─────────────────── */
+// Avec `Accept: text/event-stream`, la réponse est transmise au fur et à
+// mesure (cf. core/utils/sse.utils.js). Client parti : appel au modèle annulé.
+router.post(
+  "/assistant/chat",
+  authMiddlewares.authVerifyMiddleware,
+  async (req, res, next) => {
+    const controller = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    const sse = wantsEventStream(req) ? createSseReply(req, res) : null;
+    try {
+      const reply = await assistantControllers.postAssistantChat(
+        req,
+        controller.signal,
+        sse ? (event) => sse.send(event.type, event) : undefined,
+      );
+      if (sse) sse.end(reply);
+      else res.json(reply);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      if (sse) sse.fail(err, next);
+      else next(err);
+    }
+  },
+);
+route("get", "/assistant/access", assistantControllers.getAssistantAccess);
+route("get", "/assistant/conversations", assistantControllers.getAssistantConversations);
+route("get", "/assistant/conversations/:id", assistantControllers.getAssistantConversation);
+route("delete", "/assistant/conversations/:id", assistantControllers.deleteAssistantConversation);
 
 export default router;

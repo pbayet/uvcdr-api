@@ -249,3 +249,58 @@ export const categoryUpdateSchema = z.object({
   SORTORD: z.coerce.number().int().min(0).max(100000).optional(),
   ACTIVE: bool,
 });
+
+/* ─────────────────────────────────────────────
+   Assistant IA Unisson (POST /procs/assistant/chat)
+   Mêmes limites que les autres applications (cf. modules/fsa/validators.js).
+───────────────────────────────────────────── */
+export const ASSISTANT_MESSAGE_MAX = 8000;
+export const ASSISTANT_HISTORY_MAX = 40;
+export const ASSISTANT_INSTRUCTIONS_MAX = 4000;
+
+/** Identifiant d'une conversation (UUID, cf. crypto.randomUUID du chat). */
+const assistantConversationId = z
+  .string()
+  .trim()
+  .regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    "Identifiant de conversation invalide (UUID attendu).",
+  )
+  .transform((value) => value.toLowerCase());
+
+export const assistantChatSchema = z.object({
+  conversationId: assistantConversationId,
+  message: z
+    .string()
+    .trim()
+    .min(1, "Le message est vide.")
+    .max(ASSISTANT_MESSAGE_MAX, `Le message dépasse ${ASSISTANT_MESSAGE_MAX} caractères.`),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        content: z.string().trim().min(1).max(ASSISTANT_MESSAGE_MAX),
+      }),
+    )
+    .max(ASSISTANT_HISTORY_MAX)
+    .nullish()
+    .transform((value) => value ?? []),
+  // Consignes de format (@uvcdr/unisson), ajoutées après le prompt métier.
+  instructions: z
+    .string()
+    .trim()
+    .max(ASSISTANT_INSTRUCTIONS_MAX)
+    .nullish()
+    .transform((value) => value || ""),
+  // Procédure ouverte : seul son identifiant est accepté, elle est rechargée
+  // avec les droits de l'utilisateur.
+  pageContext: z
+    .object({ prcid: id.nullish().transform((value) => value ?? undefined) })
+    .nullish()
+    .transform((value) => value ?? {}),
+});
+
+/** GET / DELETE /procs/assistant/conversations/:id */
+export const assistantConversationParamsSchema = z.object({
+  id: assistantConversationId,
+});

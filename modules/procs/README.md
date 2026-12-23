@@ -109,6 +109,9 @@ n'en ont pas.
 | PUT | `/versions/:verid/restore`, `/versions/:verid/reindex` | rédacteurs |
 | GET | `/versions/:verid/file` (`KIND=original|preview`, `DISPOSITION=inline|attachment`) | tous (toutes les versions d'une procédure visible) |
 | GET | `/history`, `/stats` | rédacteurs |
+| POST | `/assistant/chat` (`Accept: text/event-stream` : réponse au fil de l'eau) | droit Unisson |
+| GET | `/assistant/access` | tous |
+| GET / DELETE | `/assistant/conversations`, `/assistant/conversations/:id` | droit Unisson |
 
 Liens directs vers un document : gérés par le module **files**
 (`POST /api/files/links` avec le jeton PROCS, ouverture publique
@@ -119,6 +122,19 @@ l'ouverture) ; rédacteurs : durée au choix ou lien permanent ; lecteurs :
 lien temporaire de `PROCS_LINK_TTL_DAYS` jours au plus (7 par défaut). Le
 lien ne fonctionne que tant que la procédure est publiée (catégorie active),
 et chaque ouverture est tracée dans PROCCONSULTS au nom de l'auteur du lien.
+
+## Assistant Unisson
+
+Module `assistant/`, même fonctionnement que FSA (`core/services/ai.agent.js`).
+Outils en lecture seule : rechercher, lire (fiche et texte du document en
+vigueur), lister les catégories, ouvrir une fiche à l'écran — toujours avec les
+droits de l'utilisateur (un lecteur n'a que les procédures publiées).
+`assistant/connaissances.md` décrit l'application : à tenir à jour quand elle
+change.
+
+Accès : permission sur l'application `UNS` (Unisson) dans users-manager.
+Historique : base `AIASSISTANT`, `APPCOD = 'PROCS'`. Le texte lu par l'assistant
+n'est pas compté comme une consultation.
 
 Temps réel : `procs.procedure.created|updated|deleted|acknowledged`,
 `procs.categories.updated` (préfixe `procs` → application `PROCS`).
